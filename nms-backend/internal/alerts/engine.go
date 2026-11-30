@@ -184,8 +184,8 @@ func (e *Engine) raise(ctx context.Context, dedup string, r *rule, s Signal) err
 	}
 
 	insRes, err := e.db.ExecContext(ctx,
-		`INSERT INTO alerts (dedup_key, rule_id, device_id, severity, title, detail, breach_count)
-		 VALUES (?,?,?,?,?,?,1)`,
+		`INSERT INTO alerts (dedup_key, rule_id, device_id, severity, title, detail, breach_count, resolution_note)
+		 VALUES (?,?,?,?,?,?,1,'')`,
 		dedup, r.ID, s.DeviceID, r.Severity, title, detail)
 	if err != nil {
 		if strings.Contains(err.Error(), "Duplicate") || strings.Contains(err.Error(), "1062") {
@@ -218,13 +218,15 @@ func (e *Engine) applyDependencies(ctx context.Context, alertID int64, s Signal)
 	}
 	if s.Metric == "device_down" {
 		_, err = e.db.ExecContext(ctx, `
-			WITH RECURSIVE kids AS (
-				SELECT id FROM devices WHERE parent_id=?
-				UNION
-				SELECT d.id FROM devices d JOIN kids ON d.parent_id=kids.id)
 			UPDATE alerts SET suppressed_by=?
-			WHERE device_id IN (SELECT id FROM kids) AND state<>'resolved' AND suppressed_by IS NULL AND id<>?`,
-			s.DeviceID, alertID, alertID)
+			WHERE device_id IN (
+				WITH RECURSIVE kids AS (
+					SELECT id FROM devices WHERE parent_id=?
+					UNION
+					SELECT d.id FROM devices d JOIN kids ON d.parent_id=kids.id)
+				SELECT id FROM kids)
+			AND state<>'resolved' AND suppressed_by IS NULL AND id<>?`,
+			alertID, s.DeviceID, alertID)
 		return err
 	}
 	return nil
