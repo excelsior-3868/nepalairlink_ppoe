@@ -37,18 +37,30 @@ const (
 )
 
 // errTelnetRejected is returned when the OLT sends the login prompt again after credentials were sent.
-// The OLT does this for a bad password but also for a session that is still closing, so DialTelnet retries it.
 var errTelnetRejected = errors.New("telnet login rejected: wrong username or password")
 
+// errTelnetLocked is returned when the OLT refuses logins because of too many failed attempts.
+var errTelnetLocked = errors.New("telnet login locked by OLT")
+
 const (
-	telnetLoginAttempts = 3
-	telnetLoginRetryGap = 3 * time.Second
+	// After a rejected login the same credentials are not tried again for this long, and after an OLT
+	// lockout the OLT is left alone for the longer one, so repeated polls cannot extend the lockout.
+	telnetRejectCooldown = 2 * time.Minute
+	telnetLockCooldown   = 10 * time.Minute
+
+	// The OLTs sit behind a VPN that can stall for several seconds, so a TCP connect gets a long
+	// timeout and a few retries. Only the connect is retried here; once a TCP session exists the
+	// login path above decides what to retry, so a flaky link cannot pile up failed logins.
+	dialTimeout  = 20 * time.Second
+	dialAttempts = 3
+	dialRetryGap = 2 * time.Second
 )
 
 var (
 	userPromptRe = regexp.MustCompile(`(?i)(user\s?name|login)\s*:\s*$`)
 	passPromptRe = regexp.MustCompile(`(?i)pass(word)?\s*:\s*$`)
 	loginFailRe  = regexp.MustCompile(`(?i)(invalid|incorrect|failed|denied|upper limit|locked)`)
+	loginLockRe  = regexp.MustCompile(`(?i)(upper limit|locked)`)
 )
 
 type lockedWriter struct {
@@ -127,35 +139,81 @@ func (t *telnetReader) Read(p []byte) (int, error) {
 	}
 }
 
+var (
+	cooldownMu sync.Mutex
+	cooldowns  = map[string]time.Time{} // key -> time until which no login is attempted
+)
+
+func cooldownKeys(c TelnetConfig) (lockKey, credKey string) {
+	return "lock|" + c.Addr, "cred|" + c.Addr + "|" + c.User + "|" + c.Pass
+}
+
+func inCooldown(key string) (time.Time, bool) {
+	cooldownMu.Lock()
+	defer cooldownMu.Unlock()
+	until, ok := cooldowns[key]
+	if ok && !time.Now().Before(until) {
+		delete(cooldowns, key)
+		return time.Time{}, false
+	}
+	return until, ok
+}
+
+func setCooldown(key string, d time.Duration) {
+	cooldownMu.Lock()
+	cooldowns[key] = time.Now().Add(d)
+	cooldownMu.Unlock()
+}
+
 // DialTelnet logs in over Telnet and returns the same executor the SSH driver produces.
-// A rejected login is retried after a short pause, since the OLT may still be tearing down a previous session.
+// A failed login is never retried: every attempt counts toward the OLT's lockout. After a rejection or
+// a lockout the OLT is not contacted again until a cooldown passes (a changed password is tried at once).
 func DialTelnet(ctx context.Context, c TelnetConfig) (*SSHExec, error) {
+	lockKey, credKey := cooldownKeys(c)
+	for _, k := range []string{lockKey, credKey} {
+		if until, ok := inCooldown(k); ok {
+			return nil, fmt.Errorf("telnet login to %s suppressed until %s after a previous failure; check the OLT credentials or wait for its lockout to clear",
+				c.Addr, until.Format("15:04:05"))
+		}
+	}
+	e, err := dialTelnetOnce(ctx, c)
+	switch {
+	case errors.Is(err, errTelnetLocked):
+		setCooldown(lockKey, telnetLockCooldown)
+	case errors.Is(err, errTelnetRejected):
+		setCooldown(credKey, telnetRejectCooldown)
+	}
+	return e, err
+}
+
+// dialTCPRetry opens a TCP connection, retrying timeouts and other connect errors.
+func dialTCPRetry(ctx context.Context, addr string) (net.Conn, error) {
+	d := net.Dialer{Timeout: dialTimeout}
 	var err error
-	for attempt := 0; attempt < telnetLoginAttempts; attempt++ {
+	for attempt := 0; attempt < dialAttempts; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(telnetLoginRetryGap):
+			case <-time.After(dialRetryGap):
 			}
 		}
-		var e *SSHExec
-		if e, err = dialTelnetOnce(ctx, c); err == nil {
-			return e, nil
+		var conn net.Conn
+		if conn, err = d.DialContext(ctx, "tcp", addr); err == nil {
+			return conn, nil
 		}
-		if !errors.Is(err, errTelnetRejected) {
+		if ctx.Err() != nil {
 			return nil, err
 		}
 	}
-	return nil, err
+	return nil, fmt.Errorf("after %d attempts: %w", dialAttempts, err)
 }
 
 func dialTelnetOnce(ctx context.Context, c TelnetConfig) (*SSHExec, error) {
 	if c.Timeout == 0 {
 		c.Timeout = 30 * time.Second
 	}
-	d := net.Dialer{Timeout: 10 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", c.Addr)
+	conn, err := dialTCPRetry(ctx, c.Addr)
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +275,8 @@ func (e *SSHExec) telnetLogin(ctx context.Context, c TelnetConfig) error {
 			if err := e.send(c.User + "\r\n"); err != nil {
 				return err
 			}
+		case loginLockRe.MatchString(cur):
+			return fmt.Errorf("%w: %s", errTelnetLocked, lastOLTText(cur))
 		case sentPass && loginFailRe.MatchString(cur):
 			return fmt.Errorf("telnet login failed: %s", strings.TrimSpace(cur))
 		}

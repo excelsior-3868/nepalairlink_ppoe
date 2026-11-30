@@ -17,10 +17,19 @@ func fakeTelnetOLT(t *testing.T, wantUser, wantPass string) string {
 	}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
-		c, err := ln.Accept()
-		if err != nil {
-			return
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serveFakeTelnet(c, wantUser, wantPass)
 		}
+	}()
+	return ln.Addr().String()
+}
+
+func serveFakeTelnet(c net.Conn, wantUser, wantPass string) {
+	{
 		defer c.Close()
 		c.Write([]byte{telIAC, telDO, 24, telIAC, telWILL, 1, telIAC, telWILL, 3})
 		rd := bufio.NewReader(c)
@@ -56,8 +65,7 @@ func fakeTelnetOLT(t *testing.T, wantUser, wantPass string) string {
 			}
 			c.Write([]byte(strings.TrimSpace(l) + "\r\n" + prompt))
 		}
-	}()
-	return ln.Addr().String()
+	}
 }
 
 func TestTelnetLogin(t *testing.T) {
@@ -78,4 +86,25 @@ func TestTelnetBadPassword(t *testing.T) {
 	if _, err := DialTelnet(ctx, TelnetConfig{Addr: addr, User: "doppler", Pass: "nope", Timeout: 5 * time.Second}); err == nil {
 		t.Fatal("expected login failure")
 	}
+}
+
+func TestTelnetRejectedLoginIsNotRetried(t *testing.T) {
+	addr := fakeTelnetOLT(t, "doppler", "pw")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	bad := TelnetConfig{Addr: addr, User: "doppler", Pass: "nope", Timeout: 5 * time.Second}
+	if _, err := DialTelnet(ctx, bad); err == nil {
+		t.Fatal("expected login failure")
+	}
+	// The same credentials must now be suppressed without contacting the OLT.
+	_, err := DialTelnet(ctx, bad)
+	if err == nil || !strings.Contains(err.Error(), "suppressed") {
+		t.Fatalf("expected cooldown suppression, got %v", err)
+	}
+	// A corrected password is tried immediately.
+	e, err := DialTelnet(ctx, TelnetConfig{Addr: addr, User: "doppler", Pass: "pw", Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Close()
 }

@@ -287,7 +287,7 @@ func (s *Server) testOLT(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 	defer cancel()
 	ex, err := s.olts.Dialer().Dial(ctx, id)
 	if err != nil {
@@ -589,7 +589,7 @@ func (s *Server) planJob(w http.ResponseWriter, r *http.Request) {
 	if u.OriginalRole == "reseller" && u.ID > 0 {
 		req.ResellerID = &u.ID
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 	defer cancel()
 	j, err := s.olts.Plan(ctx, req, u.Name)
 	if err != nil {

@@ -34,6 +34,9 @@ func (d Dialer) Dial(ctx context.Context, oltID int64) (olt.Executor, error) {
 		return nil, fmt.Errorf("HSGQ OLT %d is set to %q; only telnet is supported by the HSGQ driver", oltID, proto)
 	}
 	pass := ""
+	if passEnc.Valid && passEnc.String != "" && d.Box == nil {
+		return nil, fmt.Errorf("OLT %d has a stored password but secret storage is not configured", oltID)
+	}
 	if passEnc.Valid && passEnc.String != "" && d.Box != nil {
 		if pass, err = d.Box.Open(passEnc.String); err != nil {
 			return nil, err
@@ -44,6 +47,9 @@ func (d Dialer) Dial(ctx context.Context, oltID int64) (olt.Executor, error) {
 	}
 	if user == "" {
 		return nil, fmt.Errorf("no login credentials configured for OLT %d", oltID)
+	}
+	if pass == "" { // an empty password is never valid and every failed attempt counts toward the OLT's lockout
+		return nil, fmt.Errorf("no login password configured for OLT %d; set it in the OLT's login settings", oltID)
 	}
 	return olt.DialTelnet(ctx, olt.TelnetConfig{
 		Addr:         net.JoinHostPort(ip, strconv.Itoa(port)),

@@ -34,6 +34,9 @@ func (d PGDialer) Dial(ctx context.Context, oltID int64) (Executor, error) {
 		return nil, fmt.Errorf("OLT %d not found or disabled: %w", oltID, err)
 	}
 	user, pass := dbUser, ""
+	if dbPassEnc.Valid && dbPassEnc.String != "" && d.Box == nil {
+		return nil, fmt.Errorf("OLT %d has a stored password but secret storage is not configured", oltID)
+	}
 	if dbPassEnc.Valid && dbPassEnc.String != "" && d.Box != nil {
 		if pass, err = d.Box.Open(dbPassEnc.String); err != nil {
 			return nil, err
@@ -44,6 +47,9 @@ func (d PGDialer) Dial(ctx context.Context, oltID int64) (Executor, error) {
 	}
 	if user == "" {
 		return nil, fmt.Errorf("no login credentials configured for OLT %d", oltID)
+	}
+	if pass == "" { // an empty password is never valid and every failed attempt counts toward the OLT's lockout
+		return nil, fmt.Errorf("no login password configured for OLT %d; set it in the OLT's login settings", oltID)
 	}
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
 	if proto == "telnet" {

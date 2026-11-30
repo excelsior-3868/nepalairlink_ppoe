@@ -119,8 +119,7 @@ func DialSSH(ctx context.Context, c SSHConfig) (*SSHExec, error) {
 	if c.Timeout == 0 {
 		c.Timeout = 30 * time.Second
 	}
-	d := net.Dialer{Timeout: 10 * time.Second}
-	raw, err := d.DialContext(ctx, "tcp", c.Addr)
+	raw, err := dialTCPRetry(ctx, c.Addr)
 	if err != nil {
 		return nil, err
 	}
