@@ -248,6 +248,9 @@ func (e *SSHExec) telnetLogin(ctx context.Context, c TelnetConfig) error {
 		cur := e.snapshot()
 		trimmed := strings.TrimRight(cur, " \r\n\x07")
 		switch {
+		case sentUser > 0 && loginLockRe.MatchString(cur):
+			// checked before the prompts: a locked OLT prints this and then re-asks for the user name
+			return fmt.Errorf("%w: %s", errTelnetLocked, lastOLTText(cur))
 		case promptRe.MatchString(cur):
 			select {
 			case <-time.After(150 * time.Millisecond):
@@ -275,8 +278,6 @@ func (e *SSHExec) telnetLogin(ctx context.Context, c TelnetConfig) error {
 			if err := e.send(c.User + "\r\n"); err != nil {
 				return err
 			}
-		case loginLockRe.MatchString(cur):
-			return fmt.Errorf("%w: %s", errTelnetLocked, lastOLTText(cur))
 		case sentPass && loginFailRe.MatchString(cur):
 			return fmt.Errorf("telnet login failed: %s", strings.TrimSpace(cur))
 		}
