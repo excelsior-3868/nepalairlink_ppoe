@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Batch;
 use App\Models\InternetPlan;
 use App\Models\Invoice;
 use App\Models\User;
@@ -22,13 +23,30 @@ class FinancialDashboardTest extends TestCase
         ]);
     }
 
+    /** commission_due is deliberately not mass-assignable (VoucherController keeps it in sync). */
+    private function withCommissionDue(User $user, float $amount): User
+    {
+        $user->forceFill(['commission_due' => $amount])->save();
+
+        return $user;
+    }
+
+    /** The dashboard only counts vouchers this system generated, i.e. ones that belong to a batch. */
+    private function batchFor(InternetPlan $plan): int
+    {
+        static $n = 0;
+        $n++;
+
+        return Batch::create(['batch_code' => "TESTBAT{$n}", 'plan_id' => $plan->id, 'quantity' => 1])->id;
+    }
+
     public function test_system_load_is_not_reflected_in_financial_dashboard(): void
     {
         $admin = $this->makeUser('admin');
 
         // Admin performs a System Load of 1,000,000 Wallet Balance and 10,000 GB
         $this->actingAs($admin, 'sanctum')
-            ->postJson('/api/users/system-load', [
+            ->postJson('/api/admin/system-load', [
                 'wallet_amount' => 1000000,
                 'gb_amount' => 10000,
                 'note' => 'Initial system load',
@@ -61,7 +79,8 @@ class FinancialDashboardTest extends TestCase
     public function test_gb_allocation_revenue_is_zero_when_unpaid_and_reflected_in_accounts_receivable(): void
     {
         $admin = $this->makeUser('admin', ['gb_balance' => 5000]);
-        $reseller = $this->makeUser('reseller', ['parent_id' => $admin->id, 'gb_rate' => 100, 'commission_due' => 2500]);
+        $reseller = $this->makeUser('reseller', ['parent_id' => $admin->id, 'gb_rate' => 100]);
+        $this->withCommissionDue($reseller, 2500);
 
         // Allocate 1000 GB at rate 100 Rs/GB with 0 upfront paid_amount
         $this->actingAs($admin, 'sanctum')
@@ -132,20 +151,23 @@ class FinancialDashboardTest extends TestCase
     {
         $admin = $this->makeUser('admin');
         $reseller = $this->makeUser('reseller', [
-            'parent_id' => $admin->id, 'commission_percent' => 30, 'commission_due' => 300,
+            'parent_id' => $admin->id, 'commission_percent' => 30,
         ]);
+        $this->withCommissionDue($reseller, 300);
+        $walletPlan = $this->plan('wallet');
+        $gbPlan = $this->plan('gb');
 
         // One wallet-package card sold at Rs 1,000 with a 30% admin cut, and one
         // GB-package card sold at Rs 500 (no split — full price is due upstream).
         Voucher::create([
             'code' => 'WAL1', 'username' => 'WAL1', 'password' => 'WAL1',
-            'plan_id' => $this->plan('wallet')->id, 'owner_id' => $reseller->id,
+            'plan_id' => $walletPlan->id, 'batch_id' => $this->batchFor($walletPlan), 'owner_id' => $reseller->id,
             'reseller_id' => $reseller->id, 'price' => 1000, 'status' => 'active',
             'sold_at' => now(), 'commission_percent' => 30, 'admin_share' => 300, 'reseller_share' => 700,
         ]);
         Voucher::create([
             'code' => 'GB1', 'username' => 'GB1', 'password' => 'GB1',
-            'plan_id' => $this->plan('gb')->id, 'owner_id' => $reseller->id,
+            'plan_id' => $gbPlan->id, 'batch_id' => $this->batchFor($gbPlan), 'owner_id' => $reseller->id,
             'reseller_id' => $reseller->id, 'price' => 500, 'status' => 'active', 'sold_at' => now(),
         ]);
 
@@ -179,9 +201,10 @@ class FinancialDashboardTest extends TestCase
         $reseller = $this->makeUser('reseller', ['parent_id' => $admin->id, 'commission_percent' => 30]);
         $seller = $this->makeUser('seller', ['parent_id' => $reseller->id]);
 
+        $walletPlan = $this->plan('wallet');
         Voucher::create([
             'code' => 'WAL2', 'username' => 'WAL2', 'password' => 'WAL2',
-            'plan_id' => $this->plan('wallet')->id, 'owner_id' => $seller->id,
+            'plan_id' => $walletPlan->id, 'batch_id' => $this->batchFor($walletPlan), 'owner_id' => $seller->id,
             'reseller_id' => $reseller->id, 'seller_id' => $seller->id,
             'price' => 1000, 'status' => 'active', 'sold_at' => now(),
             'commission_percent' => 30, 'admin_share' => 300, 'reseller_share' => 700,
