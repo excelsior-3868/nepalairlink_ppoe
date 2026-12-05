@@ -235,4 +235,36 @@ class FinancialDashboardTest extends TestCase
         $this->assertNotContains('2100', $codes);
         $this->assertNotContains('2200', $codes);
     }
+
+    public function test_renewals_report_counts_and_lists_recharges_in_range(): void
+    {
+        $admin = $this->makeUser('admin');
+        $plan = InternetPlan::create([
+            'name' => 'Home 10M', 'type' => 'pppoe', 'package_type' => 'wallet',
+            'plan_type' => 'data', 'bandwidth' => '10M/10M', 'validity_days' => 30,
+            'base_price' => 500, 'selling_price' => 800, 'status' => 'active',
+        ]);
+        $cid = \DB::table('pppoe_customers')->insertGetId([
+            'username' => 'alice1', 'full_name' => 'Alice', 'password' => 'x', 'plan_id' => $plan->id,
+            'owner_id' => $admin->id, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        foreach ([['R1', '2026-05-10', 800], ['R2', '2026-05-20', 800], ['R3', '2026-07-01', 800]] as [$ref, $d, $price]) {
+            \DB::table('pppoe_recharges')->insert([
+                'reference' => $ref, 'customer_id' => $cid, 'plan_id' => $plan->id, 'owner_id' => $admin->id,
+                'collected_by' => $admin->id, 'price' => $price, 'base_price' => $price,
+                'period_start' => $d, 'period_end' => $d, 'created_at' => $d, 'updated_at' => $d,
+            ]);
+        }
+        $range = ['period' => 'custom', 'from_date' => '2026-05-01', 'to_date' => '2026-05-31'];
+
+        $dash = $this->actingAs($admin, 'sanctum')->getJson('/api/accounts/financial-dashboard?'.http_build_query($range))->assertOk();
+        $this->assertSame(2, $dash->json('data.renewals.count'));
+        $this->assertEquals(1600, $dash->json('data.renewals.amount'));
+
+        $list = $this->actingAs($admin, 'sanctum')->getJson('/api/accounts/renewals?'.http_build_query($range))->assertOk();
+        $this->assertSame(2, $list->json('data.total'));
+
+        $all = $this->actingAs($admin, 'sanctum')->getJson('/api/accounts/renewals?all=1&search=alice')->assertOk();
+        $this->assertSame(3, $all->json('data.total'));
+    }
 }

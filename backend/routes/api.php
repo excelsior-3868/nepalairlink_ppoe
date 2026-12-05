@@ -95,6 +95,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Accounts Module (Sales Ledger, Financial Dashboard, COA & Expenses)
     Route::get('/accounts/financial-dashboard', [AccountController::class, 'financialDashboard']);
+    Route::get('/accounts/renewals', [AccountController::class, 'renewals']);
     // Chart of Accounts is the system-wide GL master list — admin only. Resellers
     // and sellers read their own role-scoped figures off the financial dashboard.
     Route::middleware('role:admin')->group(function () {

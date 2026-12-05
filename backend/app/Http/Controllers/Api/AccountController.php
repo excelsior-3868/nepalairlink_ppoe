@@ -756,32 +756,85 @@ class AccountController extends Controller
     }
 
     /**
+     * Resolve the dashboard period query (period / from_date / to_date) into a
+     * [start, end] Carbon pair, or [null, null] for all time.
+     *
+     * @return array{0: ?Carbon, 1: ?Carbon}
+     */
+    private function resolvePeriod(Request $request): array
+    {
+        $period = $request->query('period', 'all_time'); // 'all_time', 'this_month', 'last_month', 'this_year', 'custom'
+        $fromDate = $request->query('from_date');
+        $toDate = $request->query('to_date');
+
+        if ($period === 'this_month') {
+            return [Carbon::now()->startOfMonth(), Carbon::now()->endOfMonth()];
+        }
+        if ($period === 'last_month') {
+            return [Carbon::now()->subMonth()->startOfMonth(), Carbon::now()->subMonth()->endOfMonth()];
+        }
+        if ($period === 'this_year') {
+            return [Carbon::now()->startOfYear(), Carbon::now()->endOfYear()];
+        }
+        if ($fromDate && $toDate) {
+            return [Carbon::parse($fromDate)->startOfDay(), Carbon::parse($toDate)->endOfDay()];
+        }
+
+        return [null, null];
+    }
+
+    /**
+     * Renewal detail rows (one per PPPoE recharge) for the selected period.
+     * Same ownership scope as the dashboard's PPPoE revenue. `all=1` returns up
+     * to 20,000 rows unpaginated, for CSV export.
+     */
+    public function renewals(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        if ($actor->isSeller()) {
+            return $this->ok(['data' => [], 'total' => 0, 'last_page' => 1, 'current_page' => 1]);
+        }
+        [$startDate, $endDate] = $this->resolvePeriod($request);
+
+        $query = \App\Models\PppoeRecharge::query()
+            ->from('pppoe_recharges as pr')
+            ->join('pppoe_customers as pc', 'pc.id', '=', 'pr.customer_id')
+            ->join('internet_plans as ip', 'ip.id', '=', 'pr.plan_id')
+            ->leftJoin('users as cb', 'cb.id', '=', 'pr.collected_by')
+            ->when($startDate && $endDate, fn ($q) => $q->whereBetween('pr.created_at', [$startDate, $endDate]))
+            ->when($actor->isAdmin(), fn ($q) => $q->whereNull('pr.reseller_id'))
+            ->when($actor->isReseller(), fn ($q) => $q->where('pr.reseller_id', $actor->id));
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search).'%';
+            $query->where(fn ($q) => $q->where('pc.username', 'like', $like)
+                ->orWhere('pc.full_name', 'like', $like)
+                ->orWhere('pr.reference', 'like', $like)
+                ->orWhere('ip.name', 'like', $like));
+        }
+
+        $query->orderByDesc('pr.created_at')->orderByDesc('pr.id')->select([
+            'pr.id', 'pr.reference', 'pr.created_at', 'pr.period_start', 'pr.period_end',
+            'pr.price', 'pr.reseller_share', 'pr.admin_share', 'pr.payment_method',
+            'pc.username', 'pc.full_name', 'ip.name as plan_name', 'cb.name as collected_by_name',
+        ]);
+
+        if ($request->boolean('all')) {
+            $rows = $query->limit(20000)->get();
+
+            return $this->ok(['data' => $rows, 'total' => $rows->count()]);
+        }
+
+        return $this->ok($query->paginate(min($request->integer('per_page', 20), 100)));
+    }
+
+    /**
      * Financial Dashboard API - returns summary, income statement, balance sheet assets, and liabilities/equity.
      */
     public function financialDashboard(Request $request): JsonResponse
     {
         $actor = $request->user();
-        $period = $request->query('period', 'all_time'); // 'all_time', 'this_month', 'last_month', 'this_year', 'custom'
-        $fromDate = $request->query('from_date');
-        $toDate = $request->query('to_date');
-
-        // Resolve date boundaries
-        if ($period === 'this_month') {
-            $startDate = Carbon::now()->startOfMonth();
-            $endDate = Carbon::now()->endOfMonth();
-        } elseif ($period === 'last_month') {
-            $startDate = Carbon::now()->subMonth()->startOfMonth();
-            $endDate = Carbon::now()->subMonth()->endOfMonth();
-        } elseif ($period === 'this_year') {
-            $startDate = Carbon::now()->startOfYear();
-            $endDate = Carbon::now()->endOfYear();
-        } elseif ($fromDate && $toDate) {
-            $startDate = Carbon::parse($fromDate)->startOfDay();
-            $endDate = Carbon::parse($toDate)->endOfDay();
-        } else {
-            $startDate = null;
-            $endDate = null;
-        }
+        [$startDate, $endDate] = $this->resolvePeriod($request);
 
         // 1. Calculate Revenue Breakdown
         // A. GB Voucher (hotspot) & PPPoE Voucher Direct Sales Revenue
@@ -824,7 +877,7 @@ class AccountController extends Controller
 
         $applyRechargeScope = function ($query) use ($startDate, $endDate) {
             if ($startDate && $endDate) {
-                $query->whereBetween('created_at', [$startDate, $endDate]);
+                $query->whereBetween('pppoe_recharges.created_at', [$startDate, $endDate]);
             }
         };
 
@@ -839,6 +892,32 @@ class AccountController extends Controller
                 ->sum(DB::raw('COALESCE(reseller_share, price)')),
             default => 0.0,
         };
+
+        // Renewal report for the selected period: how many PPPoE recharges were
+        // made and for how much. Same ownership scope and date window as
+        // $pppoeRevenue, so the count and the amount always reconcile.
+        $renewalBase = fn () => \App\Models\PppoeRecharge::query()
+            ->tap($applyRechargeScope)
+            ->when($actor->isAdmin(), fn ($q) => $q->whereNull('pppoe_recharges.reseller_id'))
+            ->when($actor->isReseller(), fn ($q) => $q->where('pppoe_recharges.reseller_id', $actor->id));
+        $renewalAmountExpr = $actor->isReseller() ? 'COALESCE(reseller_share, price)' : 'price';
+        $renewals = ['count' => 0, 'amount' => 0.0, 'unique_customers' => 0, 'by_plan' => []];
+        if (! $actor->isSeller()) {
+            $renewals['count'] = (int) $renewalBase()->count();
+            $renewals['amount'] = (float) $renewalBase()->sum(DB::raw($renewalAmountExpr));
+            $renewals['unique_customers'] = (int) $renewalBase()->distinct()->count('pppoe_recharges.customer_id');
+            $renewals['by_plan'] = $renewalBase()
+                ->join('internet_plans as ip', 'ip.id', '=', 'pppoe_recharges.plan_id')
+                ->groupBy('ip.id', 'ip.name')
+                ->orderByDesc(DB::raw('count(*)'))
+                ->get([
+                    'ip.name as plan_name',
+                    DB::raw('count(*) as count'),
+                    DB::raw('sum('.str_replace(['reseller_share', 'price'], ['pppoe_recharges.reseller_share', 'pppoe_recharges.price'], $renewalAmountExpr).') as amount'),
+                ])
+                ->map(fn ($r) => ['plan_name' => $r->plan_name, 'count' => (int) $r->count, 'amount' => (float) $r->amount])
+                ->all();
+        }
 
         // Gross cash taken from end customers on wallet-package card sales. Only
         // part of it is the seller's own revenue (see below) — the rest is owed
@@ -1052,6 +1131,7 @@ class AccountController extends Controller
         $totalLiabilitiesAndEquity = $totalLiabilities + $totalEquity;
 
         return $this->ok([
+            'renewals' => $renewals,
             'summary' => [
                 'total_revenue' => $totalOperatingRevenue,
                 'total_expenses' => $totalOperatingExpenses,
