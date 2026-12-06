@@ -2,7 +2,7 @@ _export_env() {
   mkdir -p "$TMP/bin"; export PATH="$TMP/bin:$PATH"
   cat > "$TMP/bin/docker" <<'D'
 #!/bin/sh
-echo "$*" >> "$TMP/docker.log"
+echo "$*" | tr '\n' ' ' >> "$TMP/docker.log"; echo >> "$TMP/docker.log"
 case "$1" in
   exec)
     case "$*" in
