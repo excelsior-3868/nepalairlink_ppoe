@@ -22,7 +22,7 @@ Stand up a fully operational copy of the Golden system on a new on-prem Ubuntu s
 - Current `docker-compose.golden.yml` depends on external networks/volumes owned by the Mera stack and the shared `airlink-prod-freeradius`. The Local stack must be self-contained.
 - `DB_PASSWORD` must stay `airlink_pass` (hardcoded in the FreeRADIUS `sql_golden` module).
 - NMS OpenVPN to the OLT subnet (172.16.16.0/24) allows one session per certificate. Running Local and the VPS NMS together can drop the VPS session.
-- The scheduler/queue/NMS pollers write to the DB. Running them on a copy while the VPS is live duplicates billing work. The installer starts them only when `--enable-jobs` is passed; the default brings up web/API/DB/RADIUS for validation.
+- The scheduler/queue/NMS pollers write to the DB. Running them on a copy while the VPS is live duplicates billing work. The installer starts `queue`, `scheduler`, the NMS OpenVPN tunnel and the two OLT/CPE cron scripts only when `--enable-jobs` is passed. NMS itself always runs (the web proxy needs it) but without the tunnel. The default brings up web/API/DB/RADIUS/NMS-without-tunnel for validation.
 - GitHub setup, clone and pull are done by the operator; the installer runs from inside the already-cloned repo and never touches git. Uncommitted changes in this repo only reach Local once pushed.
 
 ## Approaches considered
