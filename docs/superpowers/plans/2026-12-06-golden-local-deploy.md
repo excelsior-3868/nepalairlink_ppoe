@@ -23,6 +23,7 @@
 - Secrets (`.env`, `vpn/olt.ovpn`, rclone config, DB dump) never committed and never echoed to logs.
 - GitHub setup (auth, clone, pull) is done by the operator. The installer runs from inside the already-cloned repo and never touches git; `INSTALL_DIR` is the repo root, derived from the script's own location.
 - Nothing is committed or pushed to GitHub by the installer, and nothing on the current VPS is changed.
+- RADIUS: the baked image config (`docker/freeradius`: sites, `sql_golden`, patched `queries.conf`, `reject_delay = 0`, sqlcounters, dictionary, detail perms) is the source of truth and must be proven valid on Local. The `golden_docker` client secret in `clients-golden.conf` must equal `RADIUS_DOCKER_NETWORKS_SECRET` from `.env`. Every client block must carry `virtual_server = golden`.
 - Phase 2 (replication, failover, `promote`, `--role`) is out of scope.
 
 ## Review Focus
@@ -115,7 +116,7 @@
 - Consumes: `run`, `die`, `INSTALL_DIR`, `VPN_FILE`, `RADIUS_CLIENTS_FILE`, `ENABLE_JOBS`.
 - Produces:
   - `place_vpn()`: copies `VPN_FILE` to `$INSTALL_DIR/vpn/olt.ovpn` mode 600; if absent, logs a warning and continues (NMS just runs without the tunnel).
-  - `place_radius_clients()`: the live NAS list lives in the RADIUS shared volume, not the DB. Copies `RADIUS_CLIENTS_FILE` into volume `airlink3-golden-local_radius_shared` as `clients-golden.conf` (via a throwaway `alpine` container, then chown `freerad:radiusweb`-compatible gid 5555, mode 660) before FreeRADIUS first starts; absent → warn that NAS clients must be re-added in the UI. Never overwrites an existing file in the volume unless `--force-restore`.
+  - `place_radius_clients()` (after copying, rewrites the `golden_docker` client's `secret` to `RADIUS_DOCKER_NETWORKS_SECRET`, and `die`s if any `client` block lacks `virtual_server = golden`): the live NAS list lives in the RADIUS shared volume, not the DB. Copies `RADIUS_CLIENTS_FILE` into volume `airlink3-golden-local_radius_shared` as `clients-golden.conf` (via a throwaway `alpine` container, then chown `freerad:radiusweb`-compatible gid 5555, mode 660) before FreeRADIUS first starts; absent → warn that NAS clients must be re-added in the UI. Never overwrites an existing file in the volume unless `--force-restore`.
   - `stack_up()`: `docker compose -f docker-compose.local.yml --env-file .env up -d --build` for default services; adds `--profile jobs` when `ENABLE_JOBS=1`; then waits (timeout 300 s) for `golden-mariadb` healthy via `docker inspect`.
 
 - [ ] **Step 1: Failing tests (dry-run based):** `test_stack_up_default_excludes_jobs` (output has no `--profile jobs`), `test_stack_up_with_jobs_adds_profile`, `test_vpn_missing_warns_not_fails`, `test_vpn_mode_600` (non-dry-run into temp dir), `test_clients_not_overwritten_without_force`.
@@ -169,7 +170,7 @@
 - Test: `deploy/tests/run.sh`
 
 **Interfaces:**
-- Produces: `verify_stack()` prints a PASS/FAIL line per check and exits non-zero if any fails: containers `airlink-mariadb-golden`, `freeradius`, `airlink-backend-golden`, `airlink-nms-golden`, `airlink-frontend-golden` running/healthy; `curl -fsS http://127.0.0.1:${GOLDEN_WEB_PORT}/` returns 200; `/api/nms/` responds through nginx (any non-502); UDP 1812 bound; row counts for `users` and `radcheck`; reports `queue`/`scheduler` state as "off (expected)" or "running".
+- Produces: `verify_stack()` prints a PASS/FAIL line per check and exits non-zero if any fails: containers `airlink-mariadb-golden`, `freeradius`, `airlink-backend-golden`, `airlink-nms-golden`, `airlink-frontend-golden` running/healthy; `curl -fsS http://127.0.0.1:${GOLDEN_WEB_PORT}/` returns 200; `/api/nms/` responds through nginx (any non-502); UDP 1812 bound; `docker exec freeradius freeradius -Cx -lstdout` exits 0 (config check); effective settings present in the container (`reject_delay = 0`, `Expire-After` in dictionary, `sql_golden` module enabled, `golden` site enabled); `radtest` from the `app` container against `freeradius:1812` using the `golden_docker` secret returns a reply (Access-Reject for an unknown user counts as proof the server and DB path work); row counts for `users` and `radcheck`; reports `queue`/`scheduler` state as "off (expected)" or "running".
 - README covers: prerequisites, what to prepare (the repo already cloned by you, secrets file, `.ovpn`, `clients-golden.conf` and DB dump copied from the VPS, rclone config), exact commands for a first run and a re-run, `--enable-jobs` cutover warning, how to repoint NAS devices, and a note that replication/standby is phase 2.
 
 - [ ] **Step 1: Failing tests:** `test_verify_fails_when_container_down` (fake docker), `test_verify_reports_jobs_state`, `test_full_dry_run_order` (`install.sh --dry-run --secrets ... --db-dump fixture` prints step markers in the Task 2 order, exits 0, mutates nothing).
@@ -178,8 +179,24 @@
 - [ ] **Step 4: Run `bash deploy/tests/run.sh` and `shellcheck`**; expect all PASS.
 - [ ] **Step 5: Commit** `feat: stack verification and deploy README`.
 
+### Task 8: Export bundle from the live VPS (read-only)
+
+**Files:**
+- Create: `deploy/export-golden-state.sh`
+- Test: `deploy/tests/run.sh`
+
+**Interfaces:**
+- Produces: `deploy/export-golden-state.sh [OUT_DIR]` (run on the current VPS; changes nothing there) writes `OUT_DIR/golden-state-<timestamp>/` containing `airlink_golden.sql.gz` (same dump flags as `backup-golden-db.sh`, validated), `clients-golden.conf` (copied from the RADIUS shared volume of `airlink-prod-freeradius`), `freeradius-etc.tar.gz` (the effective `/etc/freeradius` of that container, for diffing against Local), `MANIFEST.txt` (sha256 of each file); prints the `scp` command and the matching `install.sh` flags (`--db-dump`, `--radius-clients`). `.env` and `.ovpn` are deliberately excluded.
+
+- [ ] **Step 1: Failing tests:** `test_export_creates_bundle_with_manifest` (fake `docker` emits dump bytes, clients file, tar), `test_export_excludes_secrets` (no `.env`/`.ovpn` in bundle), `test_export_rejects_tiny_dump`, `test_export_does_not_mutate` (fake docker asserts only `exec`/`cp`/`run --rm` read commands were issued).
+- [ ] **Step 2: Run; expect FAIL.**
+- [ ] **Step 3: Implement** per Interfaces.
+- [ ] **Step 4: Run harness**; expect PASS.
+- [ ] **Step 5: Commit** `feat: read-only export of Golden state from the live VPS`.
+
 ## Self-Review
 
 - Spec coverage: deps and Docker (T3), `.env` and secrets (T3), RADIUS container, clients, VPN (T1, T4), DB restore (T5), firewall (T6), cron and backups (T6), verification and docs (T7), jobs-off default (T1, T4), idempotence (T3, T5).
 - The one spec refinement (NMS stays up, only the tunnel is gated) is recorded in Task 7.
+- RADIUS coverage: baked config (T1 build), clients and secret sync (T4), config check and radtest (T7), export of live RADIUS state for comparison (T8).
 - Real-host validation is not possible on the live VPS (port and name clashes). The first full run happens on the Local server using `--dry-run` first, then for real.
