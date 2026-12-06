@@ -74,3 +74,7 @@ For cutover or standby, list both servers on the router (primary + secondary).
 ## Tests
 
 `bash deploy/tests/run.sh` (no root or Docker daemon needed; uses fakes).
+
+## Troubleshooting: all OLTs Down / VPN handshake stalls
+
+See [`vpn-mss-clamp/README.md`](vpn-mss-clamp/README.md) (TCP MSS clamp for the OLT VPN server).

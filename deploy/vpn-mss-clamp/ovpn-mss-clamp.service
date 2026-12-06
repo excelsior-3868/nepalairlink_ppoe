@@ -1,0 +1,12 @@
+[Unit]
+Description=TCP MSS clamp for OLT VPN server (182.93.80.178:1194)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ovpn-mss-clamp.sh
+
+[Install]
+WantedBy=multi-user.target
