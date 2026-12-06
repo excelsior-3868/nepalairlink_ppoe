@@ -233,6 +233,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::middleware('role:admin')->group(function () {
         Route::get('/admin/security/totp', [SecurityController::class, 'totp']);
         Route::put('/admin/security/totp', [SecurityController::class, 'updateTotp']);
+        Route::post('/admin/impersonate/{user}', [AuthController::class, 'impersonate']);
         Route::post('/admin/security/totp/reset/{user}', [SecurityController::class, 'resetUserTotp']);
         Route::get('/admin/system-loads', [UserController::class, 'systemLoadHistory']);
         Route::post('/admin/system-load', [UserController::class, 'systemLoad']);

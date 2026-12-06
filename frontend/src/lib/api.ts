@@ -38,6 +38,7 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401 && !location.pathname.includes('/login')) {
       localStorage.removeItem('airlink_token')
+      localStorage.removeItem('airlink_admin_token')
       location.href = '/login'
     }
     return Promise.reject(error)

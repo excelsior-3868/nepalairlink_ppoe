@@ -509,7 +509,7 @@ function NewWizard({ olts }: { olts: Olt[] }) {
       restartLabel="Register Another ONT"
       step1={({ f, set, next }) => <NewOntStep f={f} set={set} olts={olts} onNext={next} />}
       step2={({ f, set, back, next }) => <NewServiceStep f={f} set={set} olts={olts} onBack={back} onNext={next} />}
-      checks={({ f, jobId, staleJobId, onPlanned, back, next }) => {
+      checks={({ f, olt, jobId, staleJobId, onPlanned, back, next }) => {
         const oltSerial = toOltSerial(f.serial)
         const body = {
           olt_id: f.oltId,
@@ -529,6 +529,7 @@ function NewWizard({ olts }: { olts: Olt[] }) {
         }
         return (
           <ChecksStep
+            olt={olt}
             total={LABELS.length}
             summary={
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -931,7 +932,7 @@ function ExistingWizard({ olts }: { olts: Olt[] }) {
       restartLabel="Add Another Service Port"
       step1={({ f, set, next }) => <ExistingOntStep f={f} set={set} olts={olts} onNext={next} />}
       step2={({ f, set, back, next }) => <ExistingServiceStep f={f} set={set} olts={olts} onBack={back} onNext={next} />}
-      checks={({ f, jobId, staleJobId, onPlanned, back, next }) => {
+      checks={({ f, olt, jobId, staleJobId, onPlanned, back, next }) => {
         const oltSerial = toOltSerial(f.serial)
         const body = {
           olt_id: f.oltId,
@@ -947,6 +948,7 @@ function ExistingWizard({ olts }: { olts: Olt[] }) {
         }
         return (
           <ChecksStep
+            olt={olt}
             total={LABELS.length}
             summary={
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">

@@ -6,12 +6,13 @@ import {
   Database, Ticket, LogOut, Wifi, Router, ShieldCheck, Shield,
   ChevronDown, ChevronRight, ChevronsLeft, Key, Gauge, ArrowLeftRight, Menu, X, Terminal, Calendar,
   BookOpen, Receipt, Scale, CreditCard, UsersRound, Palette, TrendingUp, Activity, Percent,
-  Network, Server, Radio, AlertTriangle
+  Network, Server, Radio, AlertTriangle, UserCog
 } from 'lucide-react'
 
 import { Role, useAuth } from '../lib/auth'
 import { useBranding } from '../lib/branding'
 import { rs, gb } from '../lib/format'
+import ImpersonateModal from '../components/ImpersonateModal'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import InstallAppButton from '../components/InstallAppButton'
 import { ThemeToggle } from '../lib/theme'
@@ -214,7 +215,8 @@ const NavList = ({ items, location, expanded, toggleExpanded, user, can, onNavig
 )
 
 export default function AppShell() {
-  const { user, logout, can } = useAuth()
+  const { user, logout, can, impersonating, stopImpersonating } = useAuth()
+  const [impersonateOpen, setImpersonateOpen] = useState(false)
   const { branding } = useBranding()
   const nav = useNavigate()
   const location = useLocation()
@@ -347,6 +349,18 @@ export default function AppShell() {
               <ThemeToggle variant="dropdown-item" />
 
               <InstallAppButton onDone={() => setProfileOpen(false)} />
+
+              {user.role === 'admin' && !impersonating && (
+                <button
+                  onClick={() => { setProfileOpen(false); setImpersonateOpen(true) }}
+                  className="w-full flex items-center gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white transition-all text-sm font-semibold text-left"
+                >
+                  <div className="w-8 h-8 rounded-full bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-900/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                    <UserCog size={14} />
+                  </div>
+                  Impersonate as…
+                </button>
+              )}
 
               <button
                 onClick={() => {
@@ -540,11 +554,19 @@ export default function AppShell() {
         style={{ ['--app-sidebar-offset' as string]: collapsed ? CONTENT_OFFSET_RAIL : CONTENT_OFFSET_FULL } as React.CSSProperties}
         className="app-content-motion flex-1 min-w-0 max-w-full overflow-x-clip px-3 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-4 md:p-0 md:ml-[var(--app-sidebar-offset)]"
       >
+        {impersonating && user.role !== 'admin' && (
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 px-4 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+            <span>Impersonating {user.name} ({user.role})</span>
+            <button type="button" onClick={async () => { await stopImpersonating(); nav('/', { replace: true }) }}
+              className="px-3 py-1 rounded-lg bg-amber-500 text-white font-bold cursor-pointer">Return to admin</button>
+          </div>
+        )}
         <motion.main initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }}>
           <Outlet />
         </motion.main>
       </div>
 
+      <ImpersonateModal open={impersonateOpen} onClose={() => setImpersonateOpen(false)} />
       <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
     </div>
   )

@@ -1,105 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import {
-  TrendingUp, TrendingDown, Scale, FileText, Calendar, Wallet, Database, RefreshCw, Layers, Download
+  TrendingUp, TrendingDown, Scale, FileText, Calendar, Wallet, Database, RefreshCw, Layers
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { useQuery } from '../lib/cache'
 import { useBranding } from '../lib/branding'
-import { rs, num, date } from '../lib/format'
+import { rs } from '../lib/format'
 import { PageTitle, GlassCard, Spinner } from '../components/ui'
 
 type FilterPeriod = 'all_time' | 'this_month' | 'last_month' | 'this_year' | 'custom'
-
-function RenewalDetails({ params, label }: { params: Record<string, any>; label: string }) {
-  const [search, setSearch] = useState('')
-  const [q, setQ] = useState('')
-  const [page, setPage] = useState(1)
-  const [exporting, setExporting] = useState(false)
-  const pkey = JSON.stringify(params)
-
-  useEffect(() => { const t = setTimeout(() => { setQ(search); setPage(1) }, 300); return () => clearTimeout(t) }, [search])
-  useEffect(() => { setPage(1) }, [pkey])
-
-  const { data, loading } = useQuery<any>(
-    `renewals-${pkey}-${q}-${page}`,
-    () => api.get('/accounts/renewals', { params: { ...params, search: q || undefined, page, per_page: 20 } }).then((r) => r.data.data)
-  )
-  const rows: any[] = data?.data || []
-  const lastPage = data?.last_page ?? 1
-
-  const exportCsv = async () => {
-    setExporting(true)
-    try {
-      const res = await api.get('/accounts/renewals', { params: { ...params, search: q || undefined, all: 1 } })
-      const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`
-      const head = ['Date', 'Reference', 'Username', 'Customer', 'Plan', 'Period Start', 'Period End', 'Amount', 'Reseller Share', 'Payment Method', 'Collected By']
-      const lines = (res.data.data.data as any[]).map((r) => [
-        r.created_at, r.reference, r.username, r.full_name, r.plan_name, r.period_start, r.period_end,
-        r.price, r.reseller_share ?? '', r.payment_method ?? '', r.collected_by_name ?? '',
-      ].map(esc).join(','))
-      const blob = new Blob(['\ufeff' + [head.map(esc).join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `renewals-${label.replace(/[^\w-]+/g, '_')}.csv`
-      a.click()
-      URL.revokeObjectURL(a.href)
-    } finally { setExporting(false) }
-  }
-
-  return (
-    <GlassCard className="p-6 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-        <h3 className="font-bold text-slate-800 dark:text-slate-100 text-base">Renewal Details</h3>
-        <div className="flex items-center gap-2">
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search user, name, ref, plan"
-            className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-          />
-          <button type="button" onClick={exportCsv} disabled={exporting || !data?.total}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[#003164] dark:bg-sky-600 text-white disabled:opacity-50 cursor-pointer">
-            <Download size={13} /> {exporting ? 'Exporting…' : 'Export CSV'}
-          </button>
-        </div>
-      </div>
-      {loading ? <Spinner /> : rows.length === 0 ? (
-        <p className="text-xs text-slate-400 italic">No renewals in this period.</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left text-slate-600 dark:text-slate-300">
-            <thead className="text-slate-400 uppercase tracking-wider">
-              <tr>{['Date', 'Username', 'Customer', 'Plan', 'Valid Until', 'Amount', 'Collected By'].map((h) => <th key={h} className="py-2 pr-4 font-semibold">{h}</th>)}</tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id} className="border-t border-slate-100 dark:border-slate-800">
-                  <td className="py-2 pr-4 whitespace-nowrap">{date(r.created_at)}</td>
-                  <td className="py-2 pr-4 font-medium">{r.username}</td>
-                  <td className="py-2 pr-4">{r.full_name}</td>
-                  <td className="py-2 pr-4">{r.plan_name}</td>
-                  <td className="py-2 pr-4 whitespace-nowrap">{date(r.period_end)}</td>
-                  <td className="py-2 pr-4 font-semibold">{rs(r.price)}</td>
-                  <td className="py-2 pr-4">{r.collected_by_name || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {lastPage > 1 && (
-        <div className="flex items-center justify-between text-xs text-slate-500">
-          <span>{num(data?.total || 0)} renewals · page {page} of {lastPage}</span>
-          <div className="flex gap-2">
-            <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)} className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer">Prev</button>
-            <button type="button" disabled={page >= lastPage} onClick={() => setPage(page + 1)} className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer">Next</button>
-          </div>
-        </div>
-      )}
-    </GlassCard>
-  )
-}
 
 export default function FinancialDashboard() {
   const pppoeOnly = useBranding().branding.pppoe_only
@@ -121,11 +31,6 @@ export default function FinancialDashboard() {
 
   const summary = d?.summary || { total_revenue: 0, total_expenses: 0, net_profit: 0, is_profitable: true }
   const incomeStmt = d?.income_statement || { gross_operating_revenue: 0, operating_expenses: 0, net_operating_profit: 0, gb_voucher_revenue: 0, pppoe_revenue: 0, other_revenue: 0 }
-  const renewals = {
-    count: 0, amount: 0, unique_customers: 0, by_plan: [] as any[],
-    ...(d?.renewals || {}),
-    applicable: !!d?.income_statement?.pppoe_revenue_applicable,
-  }
   const balanceSheet = d?.balance_sheet || {
     assets: { items: [], total: 0 },
     liabilities_and_equity: { liabilities: [], equity: [], total_liabilities: 0, total_equity: 0, total_liabilities_and_equity: 0 }
@@ -253,49 +158,6 @@ export default function FinancialDashboard() {
               </div>
             </GlassCard>
           </div>
-
-          {/* Renewals in selected period */}
-          {renewals.applicable && (
-            <GlassCard className="p-6 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-4">
-              <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-xl">
-                    <RefreshCw size={18} />
-                  </div>
-                  <h3 className="font-bold text-slate-800 dark:text-slate-100 text-base">Renewals</h3>
-                </div>
-                <span className="text-xs font-semibold text-slate-400">
-                  {period === 'custom' ? `${fromDate} → ${toDate}` : period.replace('_', ' ')}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-4 text-center">
-                <div><p className="text-xs text-slate-400">Renewals</p><p className="text-xl font-bold text-slate-900 dark:text-slate-100">{num(renewals.count)}</p></div>
-                <div><p className="text-xs text-slate-400">Customers</p><p className="text-xl font-bold text-slate-900 dark:text-slate-100">{num(renewals.unique_customers)}</p></div>
-                <div><p className="text-xs text-slate-400">Amount</p><p className="text-xl font-bold text-slate-900 dark:text-slate-100">{rs(renewals.amount)}</p></div>
-              </div>
-              {renewals.by_plan.length > 0 && (
-                <div className="space-y-2 pt-2">
-                  {renewals.by_plan.map((p: any) => (
-                    <div key={p.plan_name} className="flex justify-between text-xs text-slate-600 dark:text-slate-300 font-medium">
-                      <span>{p.plan_name}</span>
-                      <span>{num(p.count)} · {rs(p.amount)}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </GlassCard>
-          )}
-
-          {renewals.applicable && (
-            <RenewalDetails
-              params={{
-                period,
-                from_date: period === 'custom' ? fromDate : undefined,
-                to_date: period === 'custom' ? toDate : undefined,
-              }}
-              label={period === 'custom' ? `${fromDate}_to_${toDate}` : period}
-            />
-          )}
 
           {/* Main Financial Report Section */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

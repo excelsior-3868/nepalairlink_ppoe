@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 class TransactionController extends Controller
 {
     /**
-     * Unified transaction feed across wallet, GB, invoice and payment ledgers.
+     * Unified transaction feed across wallet, GB, PPPoE new-subscriber/recharge and payment ledgers.
      *
      * Visibility follows the user hierarchy: admin sees everything, a reseller
      * sees itself + its own sellers, and a seller sees only its own rows.
@@ -38,7 +38,7 @@ class TransactionController extends Controller
             }
         }
 
-        $source = $request->input('source'); // wallet | gb | invoice | payment | null (all)
+        $source = $request->input('source'); // wallet | gb | new_subscriber | recharge | payment | null (all, excluding wallet)
 
         $parts = [];
 
@@ -51,7 +51,7 @@ class TransactionController extends Controller
             $parts[] = $q;
         }
 
-        if (! $source || $source === 'gb') {
+        if ((! $source && ! $request->boolean('exclude_gb')) || $source === 'gb') {
             $q = DB::table('gb_transactions')
                 ->selectRaw("'gb' as source, id as source_id, type as txn_type, gb_amount as amount, 'gb' as unit, balance_after, user_id as account_id, from_user_id, to_user_id, reference, note, NULL as status, created_at");
             if ($scopeIds !== null) {
@@ -60,16 +60,39 @@ class TransactionController extends Controller
             $parts[] = $q;
         }
 
-        if (! $source || $source === 'invoice') {
-            $q = DB::table('invoices')
-                ->selectRaw("'invoice' as source, id as source_id, status as txn_type, total_amount as amount, 'rs' as unit, NULL as balance_after, receiver_id as account_id, sender_id as from_user_id, receiver_id as to_user_id, invoice_number as reference, NULL as note, status, created_at");
-            if ($scopeIds !== null) {
-                $q->where(fn ($sub) => $sub->whereIn('sender_id', $scopeIds)->orWhereIn('receiver_id', $scopeIds));
+        // PPPoE money-in: what each new subscriber was registered for, and every
+        // recharge. Admin sees all; a reseller sees subscribers it owns or is
+        // assigned (same rule as the PPPoE sales summary); a seller has none.
+        $pppoeScope = function ($q) use ($actor, $userId, $isAdmin) {
+            if ($userId) {
+                $q->where(fn ($w) => $w->where('pc.reseller_id', $userId)->orWhere('pc.owner_id', $userId));
+            } elseif ($actor->isReseller()) {
+                $q->where(fn ($w) => $w->where('pc.reseller_id', $actor->id)->orWhere('pc.owner_id', $actor->id));
+            } elseif (! $isAdmin) {
+                $q->whereRaw('1 = 0');
             }
-            $parts[] = $q;
+
+            return $q;
+        };
+
+        if (! $source || $source === 'new_subscriber') {
+            $parts[] = $pppoeScope(
+                DB::table('pppoe_customers as pc')
+                    ->join('internet_plans as p', 'p.id', '=', 'pc.plan_id')
+                    ->selectRaw("'new_subscriber' as source, pc.id as source_id, 'registration' as txn_type, COALESCE(pc.contract_price, p.selling_price, 0) as amount, 'rs' as unit, NULL as balance_after, COALESCE(pc.reseller_id, pc.owner_id) as account_id, NULL as from_user_id, NULL as to_user_id, pc.username as reference, CONCAT_WS(' · ', pc.full_name, p.name) as note, NULL as status, pc.created_at as created_at")
+            );
         }
 
-        if (! $source || $source === 'payment') {
+        if (! $source || $source === 'recharge') {
+            $parts[] = $pppoeScope(
+                DB::table('pppoe_recharges as pr')
+                    ->join('pppoe_customers as pc', 'pc.id', '=', 'pr.customer_id')
+                    ->join('internet_plans as p', 'p.id', '=', 'pr.plan_id')
+                    ->selectRaw("'recharge' as source, pr.id as source_id, 'recharge' as txn_type, pr.price as amount, 'rs' as unit, NULL as balance_after, COALESCE(pr.collected_by, pr.reseller_id, pr.owner_id) as account_id, NULL as from_user_id, NULL as to_user_id, pc.username as reference, CONCAT_WS(' · ', pc.full_name, p.name) as note, NULL as status, pr.created_at as created_at")
+            );
+        }
+
+        if ($source === 'payment') {
             $q = DB::table('payments')
                 ->selectRaw("'payment' as source, id as source_id, 'payment' as txn_type, amount, 'rs' as unit, NULL as balance_after, sender_id as account_id, sender_id as from_user_id, receiver_id as to_user_id, NULL as reference, note, NULL as status, payment_date as created_at");
             if ($scopeIds !== null) {
@@ -89,6 +112,8 @@ class TransactionController extends Controller
 
         $paginated = DB::query()
             ->fromSub($union, 't')
+            ->when($request->query('from_date'), fn ($q, $d) => $q->whereDate('created_at', '>=', $d))
+            ->when($request->query('to_date'), fn ($q, $d) => $q->whereDate('created_at', '<=', $d))
             ->orderByDesc('created_at')
             ->orderByDesc('source_id')
             ->paginate($request->integer('per_page', 20));

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
-import { TrendingUp, Users2, RefreshCw, Search, FilterX, BarChart3, UserCheck, Calendar } from 'lucide-react'
+import { buildXlsx } from '../lib/xlsx'
+import { TrendingUp, Users2, RefreshCw, Search, FilterX, BarChart3, UserCheck, Calendar, Download, ChevronDown } from 'lucide-react'
 import {
   ResponsiveContainer,
   BarChart,
@@ -130,6 +131,8 @@ const CustomChartTooltip = ({ active, payload, label, isRevenue }: any) => {
   return null
 }
 
+const salesCache = new Map<string, PppoeSalesSummaryData>()
+
 export default function PppoeSalesSummary() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
@@ -139,8 +142,15 @@ export default function PppoeSalesSummary() {
   const [resellerId, setResellerId] = useState<string>('')
 
   const [planSearch, setPlanSearch] = useState<string>('')
+  // The box updates instantly; the filter (and page reset) only follows after typing pauses.
+  const [searchInput, setSearchInput] = useState<string>('')
+  useEffect(() => {
+    const t = setTimeout(() => setPlanSearch(searchInput), 300)
+    return () => clearTimeout(t)
+  }, [searchInput])
   const [tab, setTab] = useState<'new' | 'recharge'>('new')
   const [chartMode, setChartMode] = useState<'timeline' | 'performer'>('timeline')
+  const [page, setPage] = useState(1)
   const [chartMetric, setChartMetric] = useState<'count' | 'revenue'>('count')
 
   const [resellerOptions, setResellerOptions] = useState<SelectOption[]>([
@@ -171,18 +181,32 @@ export default function PppoeSalesSummary() {
       .catch(() => {})
   }, [isAdmin])
 
+  // Which preset the *loaded* data belongs to. The graph's visibility follows this,
+  // not the button just clicked, so it can't flash in/out ahead of the new data.
+  const [dataPreset, setDataPreset] = useState<string>(DEFAULT_PRESET)
+
   useEffect(() => {
-    setLoading(true)
     const params: any = {}
     if (dateRange.from) params.from = dateRange.from
     if (dateRange.to) params.to = dateRange.to
     if (resellerId) params.reseller_id = resellerId
+    const key = JSON.stringify(params)
+    const preset = activePreset
 
+    const cached = salesCache.get(key)
+    if (cached) { setData(cached); setDataPreset(preset) }
+    setLoading(true)
+
+    let stale = false
     api.get('/reports/pppoe-sales-summary', { params })
       .then((res: any) => {
-        if (res.data?.success) setData(res.data.data)
+        if (stale || !res.data?.success) return
+        salesCache.set(key, res.data.data)
+        setData(res.data.data)
+        setDataPreset(preset)
       })
-      .finally(() => setLoading(false))
+      .finally(() => { if (!stale) setLoading(false) })
+    return () => { stale = true }
   }, [dateRange, resellerId])
 
   const applyPreset = (presetKey: string) => {
@@ -202,6 +226,7 @@ export default function PppoeSalesSummary() {
     setDateRange(getPresetDates(DEFAULT_PRESET))
     setResellerId('')
     setPlanSearch('')
+    setSearchInput('')
   }
 
   const summary = data?.summary
@@ -237,6 +262,50 @@ export default function PppoeSalesSummary() {
   const filteredRechargePlans = rechargePlans.filter((r) =>
     r.plan_name.toLowerCase().includes(planSearch.toLowerCase())
   )
+
+  const PAGE_SIZE = 20
+  const detailed = tab === 'new' ? hasDetailedNewSubs : hasDetailedRecharges
+  const detailRows = tab === 'new' ? filteredNewSubs : filteredRecharges
+  const lastPage = Math.max(1, Math.ceil(detailRows.length / PAGE_SIZE))
+  const curPage = Math.min(page, lastPage)
+  const pageStart = (curPage - 1) * PAGE_SIZE
+  const pagedNewSubs = filteredNewSubs.slice(pageStart, pageStart + PAGE_SIZE)
+  const pagedRecharges = filteredRecharges.slice(pageStart, pageStart + PAGE_SIZE)
+
+  useEffect(() => { setPage(1) }, [tab, planSearch, data])
+
+  const [exportOpen, setExportOpen] = useState(false)
+
+  // Exports everything matching the current tab + search (not just the visible page).
+  const exportData = (format: 'csv' | 'xlsx') => {
+    setExportOpen(false)
+    let head: string[]
+    let lines: any[][]
+    if (detailed) {
+      head = ['Subscriber Name', 'Username', 'Plan Name', tab === 'new' ? 'Created By' : 'Recharged By', 'Revenue', 'Date']
+      lines = (tab === 'new' ? filteredNewSubs : filteredRecharges).map((r: any) => [
+        r.subscriber_name, r.username, r.plan_name, tab === 'new' ? r.created_by : r.recharged_by, r.revenue, r.created_at.substring(0, 10),
+      ])
+    } else {
+      head = ['Plan Name', tab === 'new' ? 'New Subscribers' : 'Recharge Count', 'Revenue']
+      lines = (tab === 'new' ? filteredNewPlans : filteredRechargePlans).map((r) => [r.plan_name, r.count, r.revenue])
+    }
+    const title = `PPPoE ${tab === 'new' ? 'New Subscribers' : 'Recharges'} Report`
+    const period = `Period: ${dateRange.from || 'all'} to ${dateRange.to || 'all'}` + (planSearch ? ` · Search: "${planSearch}"` : '')
+    const moneyCol = head.indexOf('Revenue')
+    let blob: Blob
+    if (format === 'csv') {
+      const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`
+      blob = new Blob(['\ufeff' + [[title], [period], [], head, ...lines].map((l) => l.map(esc).join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
+    } else {
+      blob = buildXlsx({ sheetName: title.replace(/[\\/?*[\]:]/g, ''), title, subtitle: period, head, rows: lines, moneyCols: moneyCol >= 0 ? [moneyCol] : [] })
+    }
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = `pppoe-${tab === 'new' ? 'new-subscribers' : 'recharges'}-${dateRange.from || 'all'}_${dateRange.to || 'all'}.${format}`
+    a.click()
+    URL.revokeObjectURL(a.href)
+  }
 
   const isGraphDataAvailable =
     chartMode === 'timeline'
@@ -325,9 +394,9 @@ export default function PppoeSalesSummary() {
       {loading && !data ? (
         <Spinner />
       ) : (
-        <>
+        <div className={`space-y-5 transition-opacity duration-200 ${loading ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
           {/* Summary Stat Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-start justify-between">
               <div>
                 <p className="text-slate-500 text-xs font-semibold">Total PPPoE Revenue</p>
@@ -360,9 +429,32 @@ export default function PppoeSalesSummary() {
                 <RefreshCw size={18} />
               </div>
             </div>
+
+            <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-start justify-between">
+              <div>
+                <p className="text-slate-500 text-xs font-semibold">New Subscriber Count</p>
+                <p className="text-xl font-extrabold text-amber-600 mt-1">{num(summary?.new_subscribers?.count || 0)}</p>
+                <p className="text-[11px] text-slate-400 font-medium mt-1">In selected period</p>
+              </div>
+              <div className="w-9 h-9 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <Users2 size={18} />
+              </div>
+            </div>
+
+            <div className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm flex items-start justify-between">
+              <div>
+                <p className="text-slate-500 text-xs font-semibold">Recharge Count</p>
+                <p className="text-xl font-extrabold text-blue-600 mt-1">{num(summary?.recharges?.count || 0)}</p>
+                <p className="text-[11px] text-slate-400 font-medium mt-1">In selected period</p>
+              </div>
+              <div className="w-9 h-9 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                <RefreshCw size={18} />
+              </div>
+            </div>
           </div>
 
           {/* Interactive Graph Card */}
+          {dataPreset !== 'today' && dataPreset !== 'yesterday' && (
           <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-2.5">
@@ -376,8 +468,8 @@ export default function PppoeSalesSummary() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
-                {/* View Mode Toggle */}
-                <div className="flex items-center bg-slate-100/80 p-1 rounded-full text-xs font-bold">
+                {/* View Mode Toggle (admin only: timeline vs performer) */}
+                {isAdmin && <div className="flex items-center bg-slate-100/80 p-1 rounded-full text-xs font-bold">
                   <button
                     type="button"
                     onClick={() => setChartMode('timeline')}
@@ -400,7 +492,7 @@ export default function PppoeSalesSummary() {
                   >
                     <UserCheck size={13} /> By Performer
                   </button>
-                </div>
+                </div>}
 
                 {/* Metric Toggle */}
                 <div className="flex items-center bg-slate-100/80 p-1 rounded-full text-xs font-bold">
@@ -439,31 +531,31 @@ export default function PppoeSalesSummary() {
                       <AreaChart data={dailyTrend} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                         <defs>
                           <linearGradient id="gradNewSub" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.4} />
-                            <stop offset="95%" stopColor="#f59e0b" stopOpacity={0.0} />
+                            <stop offset="5%" stopColor="#2f9e8f" stopOpacity={0.4} />
+                            <stop offset="95%" stopColor="#2f9e8f" stopOpacity={0.0} />
                           </linearGradient>
                           <linearGradient id="gradRecharge" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#2563eb" stopOpacity={0.4} />
-                            <stop offset="95%" stopColor="#2563eb" stopOpacity={0.0} />
+                            <stop offset="5%" stopColor="#5878a8" stopOpacity={0.4} />
+                            <stop offset="95%" stopColor="#5878a8" stopOpacity={0.0} />
                           </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                         <XAxis dataKey="date" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
                         <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#94a3b8' }} tickFormatter={(val) => `NPR ${val}`} />
-                        <Tooltip content={<CustomChartTooltip isRevenue={true} />} />
+                        <Tooltip cursor={{ fill: "rgba(148,163,184,0.12)" }} content={<CustomChartTooltip isRevenue={true} />} />
                         <Legend wrapperStyle={{ paddingTop: 10, fontSize: 12, fontWeight: 700 }} />
-                        <Area type="monotone" dataKey="new_subscribers_revenue" name="New Subscribers Revenue" stroke="#f59e0b" strokeWidth={2.5} fill="url(#gradNewSub)" />
-                        <Area type="monotone" dataKey="recharges_revenue" name="Recharges Revenue" stroke="#2563eb" strokeWidth={2.5} fill="url(#gradRecharge)" />
+                        <Area type="monotone" dataKey="new_subscribers_revenue" name="New Subscribers Revenue" stroke="#2f9e8f" strokeWidth={2.5} fill="url(#gradNewSub)" />
+                        <Area type="monotone" dataKey="recharges_revenue" name="Recharges Revenue" stroke="#5878a8" strokeWidth={2.5} fill="url(#gradRecharge)" />
                       </AreaChart>
                     ) : (
                       <BarChart data={dailyTrend} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                         <XAxis dataKey="date" tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#94a3b8' }} />
                         <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: '#94a3b8' }} allowDecimals={false} />
-                        <Tooltip content={<CustomChartTooltip isRevenue={false} />} />
+                        <Tooltip cursor={{ fill: "rgba(148,163,184,0.12)" }} content={<CustomChartTooltip isRevenue={false} />} />
                         <Legend wrapperStyle={{ paddingTop: 10, fontSize: 12, fontWeight: 700 }} />
-                        <Bar dataKey="new_subscribers_count" name="New Subscribers" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                        <Bar dataKey="recharges_count" name="Recharges" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="new_subscribers_count" name="New Subscribers" fill="#2f9e8f" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="recharges_count" name="Recharges" fill="#5878a8" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     )
                   ) : (
@@ -476,17 +568,17 @@ export default function PppoeSalesSummary() {
                         tick={{ fontSize: 11, fill: '#94a3b8' }}
                         tickFormatter={(val) => (chartMetric === 'revenue' ? `NPR ${val}` : val)}
                       />
-                      <Tooltip content={<CustomChartTooltip isRevenue={chartMetric === 'revenue'} />} />
+                      <Tooltip cursor={{ fill: "rgba(148,163,184,0.12)" }} content={<CustomChartTooltip isRevenue={chartMetric === 'revenue'} />} />
                       <Legend wrapperStyle={{ paddingTop: 10, fontSize: 12, fontWeight: 700 }} />
                       {chartMetric === 'revenue' ? (
                         <>
-                          <Bar dataKey="created_revenue" name="Creation Revenue" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                          <Bar dataKey="recharged_revenue" name="Recharge Revenue" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="created_revenue" name="Creation Revenue" fill="#2f9e8f" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="recharged_revenue" name="Recharge Revenue" fill="#5878a8" radius={[4, 4, 0, 0]} />
                         </>
                       ) : (
                         <>
-                          <Bar dataKey="created_count" name="Subscribers Created" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                          <Bar dataKey="recharged_count" name="Recharges Handled" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="created_count" name="Subscribers Created" fill="#2f9e8f" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="recharged_count" name="Recharges Handled" fill="#5878a8" radius={[4, 4, 0, 0]} />
                         </>
                       )}
                     </BarChart>
@@ -500,6 +592,7 @@ export default function PppoeSalesSummary() {
               </div>
             )}
           </div>
+          )}
 
           {/* Detailed Data Table Card */}
           <div className="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-4">
@@ -545,10 +638,29 @@ export default function PppoeSalesSummary() {
                   <input
                     type="text"
                     placeholder="Search Plan or Subscriber..."
-                    value={planSearch}
-                    onChange={(e) => setPlanSearch(e.target.value)}
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-200 rounded-full pl-8 pr-4 py-1.5 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500"
                   />
+                </div>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setExportOpen((o) => !o)}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold bg-[#002d5d] text-white hover:opacity-90 cursor-pointer"
+                  >
+                    <Download size={13} /> Export <ChevronDown size={12} />
+                  </button>
+                  {exportOpen && (
+                    <>
+                      <div className="fixed inset-0 z-10" onClick={() => setExportOpen(false)} />
+                      <div className="absolute right-0 mt-1.5 z-20 w-40 bg-white border border-slate-200 rounded-2xl shadow-xl p-1.5 text-xs font-bold text-slate-700">
+                        <button type="button" onClick={() => exportData('csv')} className="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 cursor-pointer">CSV (.csv)</button>
+                        <button type="button" onClick={() => exportData('xlsx')} className="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-50 cursor-pointer">Excel (.xlsx)</button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -569,7 +681,7 @@ export default function PppoeSalesSummary() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {filteredNewSubs.map((r) => (
+                        {pagedNewSubs.map((r) => (
                           <tr key={r.id} className="hover:bg-slate-50/50">
                             <td className="py-3.5 px-4 font-extrabold text-slate-800">
                               <div>
@@ -637,7 +749,7 @@ export default function PppoeSalesSummary() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredRecharges.map((r) => (
+                      {pagedRecharges.map((r) => (
                         <tr key={r.id} className="hover:bg-slate-50/50">
                           <td className="py-3.5 px-4 font-extrabold text-slate-800">
                             <div>
@@ -691,8 +803,18 @@ export default function PppoeSalesSummary() {
                 <p className="text-xs text-slate-400 font-medium">No PPPoE recharges processed in this date range.</p>
               </div>
             )}
+
+            {detailed && detailRows.length > PAGE_SIZE && (
+              <div className="flex items-center justify-between text-xs text-slate-500 pt-1">
+                <span>{pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, detailRows.length)} of {num(detailRows.length)} · page {curPage} of {lastPage}</span>
+                <div className="flex gap-2">
+                  <button type="button" disabled={curPage <= 1} onClick={() => setPage(curPage - 1)} className="px-3 py-1 rounded-lg bg-slate-100 font-bold disabled:opacity-40 cursor-pointer">Prev</button>
+                  <button type="button" disabled={curPage >= lastPage} onClick={() => setPage(curPage + 1)} className="px-3 py-1 rounded-lg bg-slate-100 font-bold disabled:opacity-40 cursor-pointer">Next</button>
+                </div>
+              </div>
+            )}
           </div>
-        </>
+        </div>
       )}
     </div>
   )

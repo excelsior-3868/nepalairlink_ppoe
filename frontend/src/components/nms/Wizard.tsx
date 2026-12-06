@@ -6,6 +6,7 @@ import { nmsApi, errMsg, Job, Olt } from '../../lib/nmsApi'
 import { dateTime } from '../../lib/nmsFormat'
 import { ApplyCard, ChangeCard, ChecksList, SaveCard, StepList, Troubleshooting, spState, useJob } from './JobPanel'
 import { Card, ErrorBox, Loading, StatusText, Table, Td, Tr } from './NmsUi'
+import SyncButton from './SyncButton'
 
 export const SN_RE = /^[0-9A-Za-z]{1,32}$/
 
@@ -145,7 +146,9 @@ export function ChecksStep({
   onPlanned,
   onBack,
   onNext,
+  olt,
 }: {
+  olt?: Olt
   total: number
   summary: ReactNode
   body: Record<string, unknown>
@@ -188,6 +191,14 @@ export function ChecksStep({
       {err && (
         <div className="mt-3 space-y-3">
           <ErrorBox msg={err} />
+          {olt && /run a sync/i.test(err) && (
+            <div className="flex flex-col items-start gap-2 rounded-xl border border-slate-200 dark:border-slate-800 p-3">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+                The OLT inventory is out of date. Sync it, wait for it to finish, then run the checks again.
+              </p>
+              <SyncButton olt={olt} />
+            </div>
+          )}
           <Troubleshooting open />
           <button type="button" className="btn-secondary py-2 px-4 rounded-xl font-bold text-sm" onClick={() => plan.mutate()}>
             Run Checks Again
@@ -352,6 +363,7 @@ export interface ShellProps<F extends object> {
   step2: (a: { f: F; set: (p: Partial<F>) => void; back: () => void; next: () => void }) => ReactNode
   checks: (a: {
     f: F
+    olt?: Olt
     jobId: number | null
     staleJobId: number | null
     onPlanned: (id: number) => void
@@ -418,6 +430,7 @@ export function WizardShell<F extends object>(p: ShellProps<F>) {
         {step === 3 &&
           p.checks({
             f,
+            olt: tgtOlt,
             jobId: fresh,
             staleJobId: stale,
             onPlanned: (id) => {

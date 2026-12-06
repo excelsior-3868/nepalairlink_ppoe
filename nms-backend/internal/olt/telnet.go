@@ -165,6 +165,9 @@ func setCooldown(key string, d time.Duration) {
 	cooldownMu.Unlock()
 }
 
+// nstZone is Nepal Standard Time; a fixed zone so it works without tzdata in the container.
+var nstZone = time.FixedZone("NST", 5*3600+45*60)
+
 // DialTelnet logs in over Telnet and returns the same executor the SSH driver produces.
 // A failed login is never retried: every attempt counts toward the OLT's lockout. After a rejection or
 // a lockout the OLT is not contacted again until a cooldown passes (a changed password is tried at once).
@@ -172,8 +175,8 @@ func DialTelnet(ctx context.Context, c TelnetConfig) (*SSHExec, error) {
 	lockKey, credKey := cooldownKeys(c)
 	for _, k := range []string{lockKey, credKey} {
 		if until, ok := inCooldown(k); ok {
-			return nil, fmt.Errorf("telnet login to %s suppressed until %s after a previous failure; check the OLT credentials or wait for its lockout to clear",
-				c.Addr, until.Format("15:04:05"))
+			return nil, fmt.Errorf("telnet login to %s suppressed until %s NST after a previous failure; check the OLT credentials or wait for its lockout to clear",
+				c.Addr, until.In(nstZone).Format("15:04:05"))
 		}
 	}
 	e, err := dialTelnetOnce(ctx, c)

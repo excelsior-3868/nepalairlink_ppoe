@@ -38,6 +38,9 @@ interface AuthState {
   verifyTwoFactor: (challenge: string, code: string) => Promise<TwoFactorResult>
   completeLogin: (token: string, user: AuthUser) => void
   logout: () => Promise<void>
+  impersonating: boolean
+  impersonate: (userId: number) => Promise<void>
+  stopImpersonating: () => Promise<void>
   refresh: () => Promise<void>
   can: (feature?: string) => boolean
 }
@@ -47,6 +50,7 @@ const AuthContext = createContext<AuthState>(null as any)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null)
   const [loading, setLoading] = useState(true)
+  const [impersonating, setImpersonating] = useState(!!localStorage.getItem('airlink_admin_token'))
 
   const refresh = async () => {
     if (!localStorage.getItem('airlink_token')) {
@@ -56,6 +60,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     try {
       const { data } = await api.get('/me')
+      // Admins can never be impersonated, so an admin session means any saved
+      // admin token is stale — clear it so the impersonation flag can't stick.
+      if (data.data?.role === 'admin') {
+        localStorage.removeItem('airlink_admin_token')
+        setImpersonating(false)
+      }
       setUser(data.data)
     } catch {
       setUser(null)
@@ -68,7 +78,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refresh()
   }, [])
 
+  // A normal sign-in always ends any impersonation (and drops a stale saved admin token).
   const completeLogin = (token: string, nextUser: AuthUser) => {
+    localStorage.removeItem('airlink_admin_token')
+    setImpersonating(false)
+    applyLogin(token, nextUser)
+  }
+
+  const applyLogin = (token: string, nextUser: AuthUser) => {
     // The page-data cache (lib/cache.ts) keys entries by resource name only, not
     // by user — without this, switching accounts without a full reload would
     // flash the previous user's cached dashboard/lists (wrong balances, wrong
@@ -94,7 +111,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { token: data.data.token, user: data.data.user, recoveryCodes: data.data.recovery_codes ?? null }
   }
 
+  const impersonate = async (userId: number) => {
+    const adminToken = localStorage.getItem('airlink_token')
+    const { data } = await api.post(`/admin/impersonate/${userId}`)
+    if (adminToken) localStorage.setItem('airlink_admin_token', adminToken)
+    setImpersonating(true)
+    applyLogin(data.data.token, data.data.user)
+  }
+
+  const stopImpersonating = async () => {
+    const adminToken = localStorage.getItem('airlink_admin_token')
+    try { await api.post('/logout') } catch { /* ignore */ }
+    localStorage.removeItem('airlink_admin_token')
+    setImpersonating(false)
+    invalidateCache()
+    if (adminToken) {
+      localStorage.setItem('airlink_token', adminToken)
+      await refresh()
+    } else {
+      localStorage.removeItem('airlink_token')
+      setUser(null)
+    }
+  }
+
   const logout = async () => {
+    localStorage.removeItem('airlink_admin_token')
+    setImpersonating(false)
     try {
       await api.post('/logout')
     } catch {
@@ -114,7 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return user.permissions[feature] === true
   }
 
-  return <AuthContext.Provider value={{ user, loading, login, verifyTwoFactor, completeLogin, logout, refresh, can }}>{children}</AuthContext.Provider>
+  return <AuthContext.Provider value={{ user, loading, login, verifyTwoFactor, completeLogin, logout, impersonating, impersonate, stopImpersonating, refresh, can }}>{children}</AuthContext.Provider>
 }
 
 export const useAuth = () => useContext(AuthContext)

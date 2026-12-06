@@ -4,6 +4,8 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Legend, Cart
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { rs, num } from '../lib/format'
+import ExportMenu from '../components/ExportMenu'
+import { downloadReport, periodText, ExportFormat } from '../lib/exporter'
 import { Spinner, Combobox, SelectOption, DualDatePicker, PageTitle } from '../components/ui'
 
 const PRESETS = [
@@ -114,6 +116,22 @@ export default function PppoeCommissionSummary() {
       .finally(() => setLoading(false))
   }, [dateRange, resellerId])
 
+  const exportCommission = (format: ExportFormat) => {
+    const names = new Map<string, string>((data?.rows || []).map((r) => [rowKey(r.reseller_id), r.reseller_name]))
+    const resellerFilter = resellerId ? ` · Reseller: ${names.get(resellerId) || resellerId}` : ''
+    downloadReport(format, {
+      title: 'Sales Commission Report',
+      subtitle: periodText(dateRange.from, dateRange.to) + resellerFilter + ` · Total sales Rs ${data?.totals?.total_sales ?? 0}, Admin Rs ${data?.totals?.admin_share ?? 0}, Reseller Rs ${data?.totals?.reseller_share ?? 0}`,
+      head: ['Reseller', 'Reference', 'Subscriber', 'Username', 'Plan', 'Price (Rs)', 'Admin Share (Rs)', 'Reseller Share (Rs)', 'Date'],
+      moneyHeads: ['Price (Rs)', 'Admin Share (Rs)', 'Reseller Share (Rs)'],
+      rows: (data?.recharges || []).map((r) => [
+        names.get(rowKey(r.reseller_id)) || 'Direct', r.reference, r.subscriber_name, r.username, r.plan_name,
+        Number(r.price) || 0, Number(r.admin_share) || 0, Number(r.reseller_share) || 0, String(r.created_at || '').substring(0, 10),
+      ]),
+      filename: `sales-commission-${dateRange.from || 'all'}_${dateRange.to || 'all'}`,
+    })
+  }
+
   const applyPreset = (key: string) => {
     setActivePreset(key)
     setDateRange(getPresetDates(key))
@@ -164,6 +182,7 @@ export default function PppoeCommissionSummary() {
               </button>
             ))}
           </div>
+          <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={clearFilters}
@@ -172,6 +191,7 @@ export default function PppoeCommissionSummary() {
           >
             <FilterX size={14} /> Clear Filter
           </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -250,6 +270,10 @@ export default function PppoeCommissionSummary() {
             </div>
           )}
 
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-primary">Commission by Reseller</h3>
+            <ExportMenu onExport={exportCommission} disabled={!data?.recharges?.length} />
+          </div>
           <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-x-auto">
             <table className="w-full text-sm">
               <thead>

@@ -263,6 +263,32 @@ class AuthController extends Controller
         return $this->ok($this->userPayload($request->user()));
     }
 
+    /** Admin-only: mint a short-lived session for another (non-admin) user. The admin's own token is untouched. */
+    public function impersonate(Request $request, User $user): JsonResponse
+    {
+        $admin = $request->user();
+
+        if ($admin->currentAccessToken()?->name === 'impersonation') {
+            return $this->fail('Return to your own session before impersonating someone else.', 422);
+        }
+        if ($user->isAdmin()) {
+            return $this->fail('Administrators cannot be impersonated.', 422);
+        }
+        if ($user->status !== 'active') {
+            return $this->fail('This account is disabled.', 422);
+        }
+
+        LoginLog::create([
+            'user_id' => $user->id, 'username' => $admin->username.' as '.$user->username,
+            'ip_address' => $request->ip(), 'user_agent' => $request->userAgent(),
+            'successful' => true, 'created_at' => now(),
+        ]);
+
+        $token = $user->createToken('impersonation', ['*'], now()->addHours(2))->plainTextToken;
+
+        return $this->ok(['token' => $token, 'user' => $this->userPayload($user)], 'Impersonating '.$user->name.'.');
+    }
+
     public function logout(Request $request): JsonResponse
     {
         $request->user()->currentAccessToken()->delete();

@@ -6,7 +6,7 @@ import {
   BookOpen, Receipt, ArrowLeftRight, TrendingUp, Wallet, DollarSign,
   Plus, Filter, RefreshCw, Search, Users, FileText, CheckCircle2, AlertCircle,
   Database, HandCoins, ArrowUpRight, ArrowDownLeft, Trash2, Edit3, Tag, Calendar, UserCheck, Activity,
-  HandCoins as CollectIcon, PiggyBank, BarChart3, List as ListIcon,
+  HandCoins as CollectIcon, PiggyBank, BarChart3, List as ListIcon, UserPlus,
 } from 'lucide-react'
 import { api, apiError } from '../lib/api'
 import { useQuery, invalidateCache } from '../lib/cache'
@@ -15,6 +15,8 @@ import { rs, gb, datet, date } from '../lib/format'
 import { useBranding } from '../lib/branding'
 import { GlassCard, PageTitle, Pill, Pagination, EmptyState, Spinner, Modal, Combobox, SelectOption, ConfirmModal, CustomSelect, renderPaymentMethodIcon } from '../components/ui'
 import { DualDatePicker } from '../components/DualDatePicker'
+import ExportMenu from '../components/ExportMenu'
+import { downloadReport, fetchAllPages, periodText, ExportFormat } from '../lib/exporter'
 import RadiusLogs from './RadiusLogs'
 
 // Sub-Tab Types
@@ -218,6 +220,30 @@ function SalesLedgerView() {
   const ownSummary = userSummaries.find((u: any) => u.id === user?.id)
   const ownWalletDue = Number(ownSummary?.wallet_due ?? (user as any)?.wallet_due ?? 0)
 
+  const exportSales = async (format: ExportFormat) => {
+    const all = await fetchAllPages((pg) => {
+      const q = new URLSearchParams(queryParams)
+      q.set('page', String(pg)); q.set('per_page', '500')
+      return api.get(`/accounts/sales-ledger?${q.toString()}`).then((r) => r.data.data)
+    }, (b) => b.ledger)
+    const typeLabel = (t: string) => t === 'invoice' ? 'Invoice' : t === 'wallet_load' ? 'Wallet Load' : t === 'voucher_sale' ? 'Voucher Sale' : 'Payment'
+    downloadReport(format, {
+      title: 'Sales & Revenue Ledger',
+      subtitle: periodText(fromDate, toDate),
+      head: ['Date', 'Account', 'Role', 'Type', 'Reference', 'Invoiced (Rs)', 'Paid (Rs)', 'Admin Share (Rs)', 'Reseller Share (Rs)', 'Note'],
+      moneyHeads: ['Invoiced (Rs)', 'Paid (Rs)', 'Admin Share (Rs)', 'Reseller Share (Rs)'],
+      rows: all.map((r: any) => [
+        String(r.date || '').substring(0, 10), r.user_name || r.party_name || '', r.user_role || '', typeLabel(r.type), r.reference || '',
+        Number(r.invoiced ?? (r.type === 'invoice' ? r.amount : 0)) || 0,
+        Number(r.paid ?? (r.type === 'payment' ? r.amount : 0)) || 0,
+        r.type === 'voucher_sale' ? Number(r.admin_share ?? 0) : 0,
+        r.type === 'voucher_sale' ? Number(r.reseller_share ?? 0) : 0,
+        r.note || r.title || '',
+      ]),
+      filename: `sales-ledger-${fromDate || 'all'}_${toDate || 'all'}`,
+    })
+  }
+
   const resetFilters = () => {
     setRoleFilter('')
     setTargetUserId('')
@@ -388,6 +414,8 @@ function SalesLedgerView() {
           <RefreshCw size={13} />
           Reset Filters
         </button>
+
+        <ExportMenu onExport={exportSales} />
       </div>
 
       {/* Itemized Sales Statement Table */}
@@ -529,6 +557,22 @@ function ExpensesLedgerView() {
     return () => window.removeEventListener('expense-added', handleRefetch)
   }, [refetchExpenses])
 
+  const exportExpenses = async (format: ExportFormat) => {
+    const all = await fetchAllPages((pg) => {
+      const q = new URLSearchParams(queryParams)
+      q.set('page', String(pg)); q.set('per_page', '500')
+      return api.get(`/expenses?${q.toString()}`).then((r) => r.data.data)
+    }, (b) => b.expenses || b)
+    downloadReport(format, {
+      title: 'Operating Expenses',
+      subtitle: periodText(fromDate, toDate),
+      head: ['Date', 'Category', 'Party / Vendor', 'Amount (Rs)', 'Payment Method', 'Reference', 'Note'],
+      moneyHeads: ['Amount (Rs)'],
+      rows: all.map((e: any) => [String(e.expense_date || '').substring(0, 10), e.category, e.party?.name || '', Number(e.amount) || 0, e.payment_method, e.reference || '', e.note || '']),
+      filename: `operating-expenses-${fromDate || 'all'}_${toDate || 'all'}`,
+    })
+  }
+
   const handleDeleteExpense = (id: number) => setConfirmDeleteExpenseId(id)
 
   const executeDeleteExpense = async () => {
@@ -582,6 +626,32 @@ function ExpensesLedgerView() {
             <UserCheck size={22} />
           </div>
         </GlassCard>
+      </div>
+
+      {/* Filter Toolbar */}
+      <div className="flex flex-col lg:flex-row items-end gap-3 w-full">
+        <div className="flex-1 w-full">
+          <label className="text-[11px] font-bold text-slate-500 block mb-1">From Date</label>
+          <DualDatePicker label="From Date" value={fromDate} onChange={(val) => setFromDate(val)} />
+        </div>
+        <div className="flex-1 w-full">
+          <label className="text-[11px] font-bold text-slate-500 block mb-1">To Date</label>
+          <DualDatePicker label="To Date" value={toDate} onChange={(val) => setToDate(val)} />
+        </div>
+        <div className="flex-1 w-full">
+          <label className="text-[11px] font-bold text-slate-500 block mb-1">Search</label>
+          <div className="relative">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input type="text" placeholder="Search note / reference..." className="input pl-9 text-xs w-full" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </div>
+        </div>
+        <button
+          onClick={() => { setFromDate(''); setToDate(''); setSearch(''); setPage(1) }}
+          className="flex-1 w-full text-xs font-semibold text-slate-500 hover:text-slate-700 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-all h-[38px]"
+        >
+          <RefreshCw size={13} /> Reset Filters
+        </button>
+        <ExportMenu onExport={exportExpenses} />
       </div>
 
       {/* Expense List Table */}
@@ -1026,26 +1096,54 @@ function CollectCommissionModal({
 /* ==========================================================================
    4. All Transactions Audit View
    ========================================================================== */
-type SourceFilter = '' | 'wallet' | 'gb' | 'invoice' | 'payment'
+type SourceFilter = '' | 'wallet' | 'gb' | 'new_subscriber' | 'recharge'
 
 const FILTERS: { key: SourceFilter; label: string; icon: any }[] = [
   { key: '', label: 'All Activities', icon: ArrowLeftRight },
   { key: 'gb', label: 'GB Transfers', icon: Database },
-  { key: 'invoice', label: 'Invoices', icon: FileText },
-  { key: 'payment', label: 'Payments', icon: HandCoins },
+  { key: 'new_subscriber', label: 'New Subscriber Payments', icon: UserPlus },
+  { key: 'recharge', label: 'Recharge Payments', icon: RefreshCw },
   { key: 'wallet', label: 'Wallet Logs', icon: Wallet },
 ]
+
+const SOURCE_LABELS: Record<string, string> = { new_subscriber: 'New Subscriber', recharge: 'Recharge', payment: 'Payment', wallet: 'Wallet', gb: 'GB' }
 
 function TransactionsAuditView() {
   const { user } = useAuth()
   const pppoeOnly = useBranding().branding.pppoe_only
   const [page, setPage] = useState(1)
   const [source, setSource] = useState<SourceFilter>('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+
+  const txParams = (pg: number, perPage?: number) => ({
+    page: pg, per_page: perPage, source: source || undefined, exclude_gb: pppoeOnly ? 1 : undefined,
+    from_date: fromDate || undefined, to_date: toDate || undefined,
+  })
 
   const { data, loading } = useQuery(
-    `transactions?page=${page}&source=${source}`,
-    () => api.get('/transactions', { params: { page, source: source || undefined } }).then((r) => r.data.data),
+    `transactions?page=${page}&source=${source}&pppoe=${pppoeOnly ? 1 : 0}&from=${fromDate}&to=${toDate}`,
+    () => api.get('/transactions', { params: txParams(page) }).then((r) => r.data.data),
   )
+
+  useEffect(() => { setPage(1) }, [fromDate, toDate])
+
+  const exportTransactions = async (format: ExportFormat) => {
+    const all = await fetchAllPages((pg) => api.get('/transactions', { params: txParams(pg, 500) }).then((r) => r.data.data), (b) => b)
+    const srcLabel = FILTERS.find((f) => f.key === source)?.label || 'All Activities'
+    downloadReport(format, {
+      title: 'Transactions Audit Log',
+      subtitle: `${srcLabel} · ${periodText(fromDate, toDate)}`,
+      head: ['Date', 'Account', 'Source', 'Type', 'Amount', 'Unit', 'Balance After', 'Counterparty', 'Reference / Note'],
+      moneyHeads: ['Amount', 'Balance After'],
+      rows: all.map((t: any) => [
+        String(t.created_at || '').substring(0, 19).replace('T', ' '), t.account || '', SOURCE_LABELS[t.source] || t.source, t.type,
+        t.amount, t.unit === 'gb' ? 'GB' : 'Rs', t.balance_after ?? '',
+        t.from && t.to ? `${t.from} → ${t.to}` : (t.from || t.to || ''), [t.reference, t.note].filter(Boolean).join(' · '),
+      ]),
+      filename: `transactions-${source || 'all'}-${fromDate || 'all'}_${toDate || 'all'}`,
+    })
+  }
 
   return (
     <div className="space-y-4">
@@ -1067,6 +1165,25 @@ function TransactionsAuditView() {
             </button>
           )
         })}
+      </div>
+
+      {/* Date filter + export */}
+      <div className="flex flex-col lg:flex-row items-end gap-3 w-full">
+        <div className="flex-1 w-full">
+          <label className="text-[11px] font-bold text-slate-500 block mb-1">From Date</label>
+          <DualDatePicker label="From Date" value={fromDate} onChange={(val) => setFromDate(val)} />
+        </div>
+        <div className="flex-1 w-full">
+          <label className="text-[11px] font-bold text-slate-500 block mb-1">To Date</label>
+          <DualDatePicker label="To Date" value={toDate} onChange={(val) => setToDate(val)} />
+        </div>
+        <button
+          onClick={() => { setFromDate(''); setToDate('') }}
+          className="flex-1 w-full text-xs font-semibold text-slate-500 hover:text-slate-700 flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 transition-all h-[38px]"
+        >
+          <RefreshCw size={13} /> Reset Dates
+        </button>
+        <ExportMenu onExport={exportTransactions} />
       </div>
 
       {/* Transactions Audit Table */}
@@ -1092,7 +1209,7 @@ function TransactionsAuditView() {
                 </tr>
               </thead>
               <tbody>
-                {(data?.data || []).filter((t: any) => !(pppoeOnly && t.source === 'gb')).map((t: any, idx: number) => (
+                {(data?.data || []).map((t: any, idx: number) => (
                   <motion.tr
                     key={`${t.source}-${t.source_id}-${idx}`}
                     initial={{ opacity: 0, x: -10 }}
@@ -1106,7 +1223,7 @@ function TransactionsAuditView() {
                     </td>
                     <td className="whitespace-nowrap">
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#003164]/10 text-[#003164] border border-[#003164]/20 uppercase">
-                        {t.source} · {t.type}
+                        {SOURCE_LABELS[t.source] || t.source} · {t.type}
                       </span>
                     </td>
                     <td className="whitespace-nowrap font-extrabold text-xs text-slate-800">
