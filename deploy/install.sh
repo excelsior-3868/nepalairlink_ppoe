@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 for lib in "$SCRIPT_DIR"/lib/*.sh; do . "$lib"; done
 
 STEPS=(show_context preflight install_packages write_env place_vpn place_radius_clients
-       stack_up restore_db setup_firewall install_cron verify_stack)
+       db_up restore_db stack_up setup_firewall install_cron verify_stack)
 
 parse_args "$@"
 

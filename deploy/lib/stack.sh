@@ -56,15 +56,15 @@ place_radius_clients() {
   rm -rf "$tmp"
 }
 
-stack_up() {
-  local profile=()
-  [ "$ENABLE_JOBS" = 1 ] && profile=(--profile jobs)
+# Start only the database and wait for it, so the dump can be restored before
+# the app's first-boot migrations touch the schema.
+db_up() {
   if [ "$DRY_RUN" = 1 ]; then
-    echo "+ docker compose -f $INSTALL_DIR/docker-compose.local.yml --env-file $INSTALL_DIR/.env ${profile[*]} up -d --build"
+    echo "+ docker compose -f $INSTALL_DIR/docker-compose.local.yml --env-file $INSTALL_DIR/.env up -d golden-mariadb"
     echo "+ wait for airlink-mariadb-golden healthy (300s)"
     return 0
   fi
-  compose "${profile[@]}" up -d --build
+  compose up -d golden-mariadb
   local i status
   for ((i = 0; i < 150; i++)); do
     status="$(docker inspect -f '{{.State.Health.Status}}' airlink-mariadb-golden 2>/dev/null || true)"
@@ -72,4 +72,14 @@ stack_up() {
     sleep 2
   done
   die "airlink-mariadb-golden did not become healthy within 300s: check 'docker logs airlink-mariadb-golden'"
+}
+
+stack_up() {
+  local profile=()
+  [ "$ENABLE_JOBS" = 1 ] && profile=(--profile jobs)
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ docker compose -f $INSTALL_DIR/docker-compose.local.yml --env-file $INSTALL_DIR/.env ${profile[*]} up -d --build"
+    return 0
+  fi
+  compose "${profile[@]}" up -d --build
 }
