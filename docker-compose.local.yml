@@ -1,0 +1,228 @@
+name: airlink3-golden-local
+
+# Airlink v3.0 — GOLDEN, standalone stack for an on-prem server.
+#
+# Unlike docker-compose.golden.yml (which borrows the Mera stack's shared
+# FreeRADIUS, networks and volumes), this file is self-contained: it brings its
+# own FreeRADIUS and defines every network and volume itself.
+#
+#   deploy/install.sh   # the supported way to bring this up
+#
+# queue + scheduler are in the `jobs` profile and stay stopped unless started
+# with `--profile jobs` (install.sh --enable-jobs). They act on real routers
+# and billing, so a freshly restored copy must not run them by accident.
+# NMS always runs (the web proxy needs it); its OpenVPN tunnel to the OLTs is
+# only configured when NMS_VPN_CONFIG is set in .env.
+
+x-app-env: &app-env
+  DB_CONNECTION: mysql
+  DB_HOST: golden-mariadb
+  DB_PORT: 3306
+  DB_DATABASE: airlink_golden
+  DB_USERNAME: airlink
+  DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
+  LEGACY_DB_HOST: golden-mariadb
+  LEGACY_DB_PORT: 3306
+  LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_golden_legacy}
+  LEGACY_DB_USERNAME: airlink
+  LEGACY_DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
+  APP_KEY: ${APP_KEY}
+  RECAPTCHA_SITE_KEY: ${RECAPTCHA_SITE_KEY:-}
+  RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
+  RECAPTCHA_MIN_SCORE: ${RECAPTCHA_MIN_SCORE:-0.5}
+  APP_ENV: production
+  APP_DEBUG: "false"
+
+services:
+  golden-mariadb:
+    image: mariadb:11
+    container_name: airlink-mariadb-golden
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root_secret}
+      MARIADB_DATABASE: airlink_golden
+      MARIADB_USER: airlink
+      MARIADB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
+      TZ: Asia/Kathmandu
+    ports:
+      - "127.0.0.1:3310:3306"
+    volumes:
+      - mariadb_golden_data:/var/lib/mysql
+      - ./docker/mariadb/initdb.local:/docker-entrypoint-initdb.d:ro
+    networks:
+      default:
+      golden_link:
+        # The stock `sql` module in the FreeRADIUS image and its entrypoint
+        # both look for a host named `mariadb`.
+        aliases:
+          - mariadb
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  freeradius:
+    build:
+      context: ./docker/freeradius
+    container_name: airlink-golden-freeradius
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Kathmandu
+    ports:
+      - "1812:1812/udp"
+      - "1813:1813/udp"
+    volumes:
+      - radius_shared:/var/lib/airlink-radius
+      - radius_logs:/var/log/freeradius
+    networks:
+      - golden_link
+    depends_on:
+      golden-mariadb:
+        condition: service_healthy
+
+  app:
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile.prod
+    container_name: airlink-backend-golden
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      TOTP_ISSUER: "${TOTP_ISSUER:-Golden Billing Login}"
+      RUN_MIGRATIONS: 1
+      DOCKER_PROXY_HOST: docker-proxy
+      DOCKER_PROXY_PORT: 2375
+      MONITOR_COMPOSE_PROJECT: airlink3-golden-local
+      MONITOR_SHARED_CONTAINERS: ""
+      RADIUS_HOST: freeradius
+      RADIUS_PORT: 1812
+      RADIUS_SECRET: ${RADIUS_DOCKER_NETWORKS_SECRET}
+      RADIUS_CLIENTS_CONF_PATH: /var/lib/airlink-radius/clients-golden.conf
+      RADIUS_RESTART_TRIGGER_PATH: /var/lib/airlink-radius/.restart-trigger
+      RADIUS_VIRTUAL_SERVER: golden
+      RADIUS_CLIENT_PREFIX: gol_
+    volumes:
+      - radius_shared:/var/lib/airlink-radius
+      - radius_logs:/var/log/freeradius:ro
+    networks:
+      - default
+      - golden_link
+    depends_on:
+      golden-mariadb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 90s
+
+  nms:
+    build:
+      context: ./nms-backend
+    container_name: airlink-nms-golden
+    restart: unless-stopped
+    environment:
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: "${DB_USERNAME:-airlink}:${DB_PASSWORD:-airlink_pass}@tcp(golden-mariadb:3306)/${DB_DATABASE:-airlink_golden}?parseTime=true"
+      JWT_SECRET: "${APP_KEY:?APP_KEY must be set (NMS signs tokens with it)}"
+      NMS_SECRET_KEY: "${NMS_SECRET_KEY:-}"
+      POLLER_ID: "central"
+      POLL_INTERVAL: "60s"
+      POLL_WORKERS: 32
+      OLT_POLL_INTERVAL: "5m"
+      OLT_SYNC_INTERVAL: "1h"
+      # Empty disables the OpenVPN tunnel (set only with install.sh --enable-jobs).
+      OPENVPN_CONFIG: "${NMS_VPN_CONFIG:-}"
+      OPENVPN_ROUTES: "172.16.16.0/24"
+      OPENVPN_USER: "${OPENVPN_USER:-}"
+      OPENVPN_PASS: "${OPENVPN_PASS:-}"
+      OPENVPN_KEY_PASS: "${OPENVPN_KEY_PASS:-}"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ./vpn:/vpn:ro
+    networks:
+      - default
+    depends_on:
+      golden-mariadb:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web/Dockerfile
+    container_name: airlink-frontend-golden
+    restart: unless-stopped
+    ports:
+      - "${GOLDEN_WEB_PORT:-80}:80"
+    networks:
+      - default
+    depends_on:
+      app:
+        condition: service_healthy
+      nms:
+        condition: service_started
+
+  queue:
+    profiles: ["jobs"]
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile.prod
+    container_name: airlink-queue-golden
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      RUN_MIGRATIONS: 0
+    command: ["php", "artisan", "queue:work", "--tries=3", "--timeout=120"]
+    networks:
+      - default
+      - golden_link
+    depends_on:
+      - app
+
+  scheduler:
+    profiles: ["jobs"]
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile.prod
+    container_name: airlink-scheduler-golden
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      RUN_MIGRATIONS: 0
+    command: ["php", "artisan", "schedule:work"]
+    networks:
+      - default
+      - golden_link
+    depends_on:
+      - app
+
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: airlink-docker-proxy-golden
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - default
+
+networks:
+  default:
+  # Fixed subnet: the `golden_docker` client in clients-golden.conf matches 172.30.0.0/16.
+  golden_link:
+    name: airlink_golden_local_net
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
+
+volumes:
+  mariadb_golden_data:
+  radius_shared:
+  radius_logs:

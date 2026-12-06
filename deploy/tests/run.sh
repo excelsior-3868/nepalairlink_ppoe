@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Test harness for deploy/. Sources deploy/tests/t_*.sh and runs every
+# function named test_*, each in its own subshell with a fresh temp dir.
+# Usage: bash deploy/tests/run.sh [name-filter]
+set -uo pipefail
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$TESTS_DIR/../.." && pwd)"
+export REPO_ROOT TESTS_DIR
+
+assert_eq()       { [ "$1" = "$2" ] || { echo "    assert_eq failed: expected [$2] got [$1] ${3:-}"; return 1; }; }
+assert_contains() { case "$1" in *"$2"*) ;; *) echo "    assert_contains failed: [$2] not in output ${3:-}"; return 1;; esac; }
+assert_not_contains() { case "$1" in *"$2"*) echo "    assert_not_contains failed: [$2] found ${3:-}"; return 1;; *) ;; esac; }
+assert_fails()    { if "$@" >/dev/null 2>&1; then echo "    assert_fails failed: command succeeded: $*"; return 1; fi; }
+assert_file()     { [ -e "$1" ] || { echo "    assert_file failed: $1 missing"; return 1; }; }
+export -f assert_eq assert_contains assert_not_contains assert_fails assert_file
+
+for f in "$TESTS_DIR"/t_*.sh; do [ -e "$f" ] && source "$f"; done
+
+filter="${1:-}"; pass=0; fail=0; failed=()
+for t in $(declare -F | awk '{print $3}' | grep '^test_' | sort); do
+  [ -n "$filter" ] && [[ "$t" != *"$filter"* ]] && continue
+  tmp="$(mktemp -d)"
+  if ( cd "$tmp"; export TMP="$tmp"; set -e; "$t" ) >"$tmp/out" 2>&1; then
+    pass=$((pass+1)); echo "PASS $t"
+  else
+    fail=$((fail+1)); failed+=("$t"); echo "FAIL $t"; sed 's/^/    /' "$tmp/out" | tail -15
+  fi
+  rm -rf "$tmp"
+done
+echo "---"; echo "passed=$pass failed=$fail"
+[ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]
