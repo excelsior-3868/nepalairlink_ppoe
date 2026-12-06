@@ -30,7 +30,16 @@ _read_kv() { # _read_kv FILE ARRAYNAME  — KEY=VALUE lines into an associative 
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || continue
-    k="${line%%=*}"; v="${line#*=}"; _arr["$k"]="$v"
+    k="${line%%=*}"; v="${line#*=}"
+    v="${v#"${v%%[![:space:]]*}"}"
+    case "$v" in
+      \#*) v="" ;;                                          # value is only a comment
+      \"*) v="${v#\"}"; v="${v%%\"*}" ;;                    # "quoted"
+      \'*) v="${v#\'}"; v="${v%%\'*}" ;;                    # 'quoted'
+      *)   v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;   # strip " # comment"
+    esac
+    [ -n "$v" ] || continue                                 # empty means "not set"
+    _arr["$k"]="$v"
   done < "$f"
 }
 
@@ -41,6 +50,9 @@ write_env() {
   [ -n "$SECRETS_FILE" ] && { [ -r "$SECRETS_FILE" ] || die "cannot read secrets file $SECRETS_FILE"; _read_kv "$SECRETS_FILE" given; }
 
   local k
+  for k in "${!given[@]}"; do
+    case "${given[$k]}" in *CHANGE_ME*) die "secrets file still has a placeholder for $k: fill it in" ;; esac
+  done
   for k in "${!existing[@]}"; do final["$k"]="${existing[$k]}"; done
   for k in "${!given[@]}"; do final["$k"]="${given[$k]}"; done
   # Keys that protect already-encrypted data: an existing value always wins.

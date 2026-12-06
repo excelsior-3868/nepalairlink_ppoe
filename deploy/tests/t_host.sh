@@ -55,7 +55,8 @@ test_env_does_not_echo_secrets() {
 }
 test_packages_dry_run_lists_commands() {
   _load_host; DRY_RUN=1
-  mkdir -p "$TMP/bin"; export PATH="$TMP/bin:/usr/bin:/bin"   # no docker => docker repo step included
+  mkdir -p "$TMP/bin"; printf '#!/bin/sh\nexit 1\n' > "$TMP/bin/docker"; chmod +x "$TMP/bin/docker"
+  export PATH="$TMP/bin:/usr/bin:/bin"   # `docker compose version` fails => docker repo step included
   out="$(install_packages)"
   assert_contains "$out" "apt-get"; assert_contains "$out" docker-ce; assert_contains "$out" python3-pymysql
   assert_contains "$out" python3-cryptography; assert_contains "$out" rclone; assert_contains "$out" Asia/Kathmandu
@@ -65,4 +66,28 @@ test_packages_skip_docker_repo_if_present() {
   mkdir -p "$TMP/bin"; printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/docker"; chmod +x "$TMP/bin/docker"
   export PATH="$TMP/bin:/usr/bin:/bin"
   assert_not_contains "$(install_packages)" docker-ce
+}
+
+test_env_strips_inline_comments_and_quotes() {
+  _load_host; DRY_RUN=0
+  _secrets 'RADIUS_DOCKER_NETWORKS_SECRET="quoted s3"   # note' 'GOLDEN_WEB_PORT=8080   # port' 'NMS_SECRET_KEY=abc'
+  write_env
+  assert_eq "$(_getenv RADIUS_DOCKER_NETWORKS_SECRET)" "quoted s3"
+  assert_eq "$(_getenv GOLDEN_WEB_PORT)" 8080; assert_eq "$(_getenv NMS_SECRET_KEY)" abc
+}
+test_env_empty_value_is_generated() {
+  _load_host; DRY_RUN=0
+  _secrets RADIUS_DOCKER_NETWORKS_SECRET=s 'DB_ROOT_PASSWORD=     # generated if empty' 'APP_KEY='
+  write_env
+  v="$(_getenv DB_ROOT_PASSWORD)"; assert_eq "${#v}" 32
+  case "$(_getenv APP_KEY)" in base64:?*) ;; *) return 1;; esac
+}
+test_env_rejects_placeholders() {
+  _load_host; DRY_RUN=0; _secrets RADIUS_DOCKER_NETWORKS_SECRET=CHANGE_ME
+  out="$( (write_env) 2>&1 )" && return 1; assert_contains "$out" RADIUS_DOCKER_NETWORKS_SECRET
+  _secrets RADIUS_DOCKER_NETWORKS_SECRET=ok APP_KEY=base64:CHANGE_ME_same_as_live_server
+  out="$( (write_env) 2>&1 )" && return 1; assert_contains "$out" APP_KEY
+}
+test_secrets_template_has_no_inline_comments() {
+  ! grep -E '^[A-Z_]+=.*[[:space:]]#' "$REPO_ROOT/deploy/secrets.example.env"
 }

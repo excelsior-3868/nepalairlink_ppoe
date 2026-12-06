@@ -20,7 +20,7 @@ validate_dump() {
 fetch_dump_from_drive() {
   local remote="${RCLONE_REMOTE:-gdrive}" dir="${DRIVE_DIR:-airlink-backups/golden}" newest dest
   [ -n "$RCLONE_CONF" ] && export RCLONE_CONFIG="$RCLONE_CONF"
-  newest="$(rclone lsf "${remote}:${dir}" --include 'airlink_golden_*.sql.gz' | sort | tail -1)"
+  newest="$(rclone lsf "${remote}:${dir}" --include 'airlink_golden_[0-9]*.sql.gz' | sort | tail -1)"
   [ -n "$newest" ] || die "no airlink_golden_*.sql.gz found at ${remote}:${dir}"
   dest="$(umask 077; mktemp -d)/$newest"
   rclone copyto "${remote}:${dir}/${newest}" "$dest" >&2 || die "download of $newest failed"
@@ -44,16 +44,25 @@ restore_db() {
   [ -n "$DB_DUMP" ] || DB_DUMP="$(fetch_dump_from_drive)"
   validate_dump "$DB_DUMP" || die "refusing to restore: $DB_DUMP failed validation; database untouched"
 
-  local tables; tables="$(_db_table_count || echo 0)"
-  if [ "${tables:-0}" -gt 0 ] && [ "$FORCE_RESTORE" != 1 ]; then
-    log "airlink_golden already has $tables tables: not restoring (use --force-restore to overwrite)"; return 0
+  local marker="$INSTALL_DIR/.restore-in-progress"
+  if [ -e "$marker" ] && [ "$FORCE_RESTORE" != 1 ]; then
+    die "a previous restore was incomplete ($marker exists): the database may be half-restored; re-run with --force-restore to restore again"
+  fi
+  if [ "$FORCE_RESTORE" != 1 ]; then
+    local tables
+    tables="$(_db_table_count)" || die "cannot query the database to decide whether to restore: is $DB_CONTAINER running and healthy?"
+    if [ "${tables:-0}" -gt 0 ]; then
+      log "airlink_golden already has $tables tables: not restoring (use --force-restore to overwrite)"; return 0
+    fi
   fi
 
   log "restoring $DB_DUMP into $DB_CONTAINER"
   # Root password is read inside the container from its own env: never on a command line.
   local reader=(cat "$DB_DUMP"); case "$DB_DUMP" in *.gz) reader=(gzip -dc "$DB_DUMP");; esac
+  touch "$marker"   # cleared only after a complete restore
   "${reader[@]}" | docker exec -i "$DB_CONTAINER" sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"' \
-    || die "restore failed"
+    || die "restore failed: database may be partially restored; fix the cause and re-run with --force-restore"
+  rm -f "$marker"
 
   # If the app is already up (re-run / forced restore) bring the schema up to this repo's version.
   if [ -n "$(docker compose -f "$INSTALL_DIR/docker-compose.local.yml" --project-directory "$INSTALL_DIR" \

@@ -3,9 +3,19 @@
 # the rules below document intent and cover everything that is not Docker-published.
 # MariaDB is published on 127.0.0.1 only, and no 3306 rule is ever added.
 
+# Every port sshd listens on, the port of the current SSH session, and 22.
+_ssh_ports() {
+  local ports=""
+  ports="$("${SSHD_CMD:-sshd}" -T 2>/dev/null | awk '/^port /{print $2}')" || true
+  if [ -n "${SSH_CONNECTION:-}" ]; then ports="$ports"$'\n'"$(awk '{print $4}' <<<"$SSH_CONNECTION")"; fi
+  ports="$ports"$'\n'22
+  awk 'NF && $1 ~ /^[0-9]+$/ && !seen[$1]++' <<<"$ports"
+}
+
 setup_firewall() {
-  # SSH rule first: enabling ufw over SSH without it locks the operator out.
-  run ufw limit 22/tcp
+  # SSH rules first: enabling ufw over SSH without them locks the operator out.
+  local p
+  for p in $(_ssh_ports); do run ufw limit "${p}/tcp"; done
   run ufw allow 80/tcp
   run ufw allow 443/tcp
   run ufw allow 1812/udp

@@ -9,6 +9,7 @@ install_cron() {
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON_TZ=Asia/Kathmandu
+${RCLONE_REMOTE:+RCLONE_REMOTE=$RCLONE_REMOTE}
 
 # Nightly database backup: local copy + Google Drive (rclone), 7-day retention.
 0 23 * * * root $INSTALL_DIR/deploy/backup-golden-db.sh >> /var/log/golden_db_backup.log 2>&1

@@ -20,7 +20,10 @@ filter="${1:-}"; pass=0; fail=0; failed=()
 for t in $(declare -F | awk '{print $3}' | grep '^test_' | sort); do
   [ -n "$filter" ] && [[ "$t" != *"$filter"* ]] && continue
   tmp="$(mktemp -d)"
-  if ( cd "$tmp"; export TMP="$tmp"; set -e; "$t" ) >"$tmp/out" 2>&1; then
+  # errexit is ignored inside an `if (...)` condition, so run the subshell as a
+  # plain command and inspect $? afterwards: every failing assertion must count.
+  ( cd "$tmp"; export TMP="$tmp"; set -e; "$t" ) >"$tmp/out" 2>&1; rc=$?
+  if [ "$rc" -eq 0 ]; then
     pass=$((pass+1)); echo "PASS $t"
   else
     fail=$((fail+1)); failed+=("$t"); echo "FAIL $t"; sed 's/^/    /' "$tmp/out" | tail -15

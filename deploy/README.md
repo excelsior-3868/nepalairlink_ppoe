@@ -34,11 +34,16 @@ sudo deploy/install.sh --dry-run --secrets /root/golden-secrets.env \
 # for real: same command without --dry-run
 ```
 
-Other inputs: `--db-from-drive` (newest backup from Google Drive instead of `--db-dump`),
+Other inputs: `--db-from-drive` (newest dump from Google Drive instead of `--db-dump`),
+`--rclone-remote NAME` (the rclone remote to read from / back up to; default `gdrive`; the live server uses `gdrive-gymos`),
 `--force-restore` (overwrite an existing database / clients file), `--only STEP[,STEP]`.
+`preflight` always runs, even with `--only`, and refuses to continue if it finds `airlink-*-golden` containers
+that belong to another stack (i.e. you are on the live server).
 
-Re-running is safe: an existing `.env` keeps its `APP_KEY` and `NMS_SECRET_KEY`, and a database that already
-has tables is never overwritten without `--force-restore`.
+Re-running is safe: an existing `.env` keeps its `APP_KEY` and `NMS_SECRET_KEY`, the free-port check is skipped
+when this host's own Golden stack is the one using the ports, and a database that already has tables is never
+overwritten without `--force-restore`. If a restore is interrupted, a `.restore-in-progress` marker makes the
+next run stop until you re-run with `--force-restore`.
 
 ## Jobs are off by default
 
@@ -53,10 +58,10 @@ cron entries commented out. At cutover re-run with `--enable-jobs` (same other f
 | --- | --- |
 | Packages | Docker CE + compose plugin, git, ufw, fail2ban, rclone, python3 (pymysql, cryptography), cron; timezone Asia/Kathmandu |
 | RADIUS | Own FreeRADIUS container built from `docker/freeradius` (policy, SQL modules, patched queries, `reject_delay = 0`, counters, dictionary); NAS list from `--radius-clients` with the `golden_docker` secret synced to `.env`; every client must carry `virtual_server = golden` |
-| Database | MariaDB 11, restored before the app first boots; schema brought up to date by `artisan migrate` |
-| Firewall | ufw: 22 (rate-limited), 80, 443, 1812/udp, 1813/udp; fail2ban sshd. 3306 never opened |
+| Database | MariaDB 11 (fixed 172.21.0.2 on a pinned 172.21.0.0/16 network, which the CPE/optical cron scripts rely on), restored before the app first boots; schema brought up to date by `artisan migrate` |
+| Firewall | ufw: SSH (port 22 plus every port sshd listens on and the current session's port, rate-limited), 80, 443, 1812/udp, 1813/udp; fail2ban sshd. 3306 never opened |
 | Schedule | `/etc/cron.d/airlink-golden`: 23:00 DB backup (always); CPE correlate every 5 min and optical sync hourly (`--enable-jobs` only) |
-| Backups | `deploy/backup-golden-db.sh`: `/var/backups/airlink-golden`, 7-day retention, Drive via rclone remote `gdrive` |
+| Backups | `deploy/backup-golden-db.sh`: `/var/backups/airlink-golden`, 7-day retention. Drive uploads go to `airlink-backups/golden-local` with host-tagged file names, so they can never overwrite the live server's `airlink-backups/golden` |
 
 After the install, `verify_stack` prints PASS/FAIL per check (containers, web, NMS proxy, UDP 1812,
 `freeradius -Cx`, effective RADIUS settings, a RADIUS probe, row counts, jobs state).

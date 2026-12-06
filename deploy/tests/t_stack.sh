@@ -94,3 +94,8 @@ test_stack_up_with_jobs_adds_profile() {
   _load_stack; DRY_RUN=1; ENABLE_JOBS=1
   assert_contains "$(stack_up)" "--profile jobs"
 }
+
+test_clients_dry_run_without_env_ok() {
+  _load_stack; DRY_RUN=1; rm -f "$INSTALL_DIR/.env"; _good_clients; RADIUS_CLIENTS_FILE="$TMP/clients.conf"
+  place_radius_clients
+}

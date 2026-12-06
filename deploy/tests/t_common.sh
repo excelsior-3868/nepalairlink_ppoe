@@ -24,6 +24,7 @@ test_args_missing_value_fails() {
   assert_fails parse_args --db-dump
 }
 test_install_dir_resolved_from_other_cwd() {
+  _ok_preflight_env
   ln -s "$REPO_ROOT/deploy/install.sh" "$TMP/link-install.sh"
   out="$(cd / && bash "$TMP/link-install.sh" --dry-run --only show_context 2>&1)"
   assert_contains "$out" "INSTALL_DIR=$REPO_ROOT"
@@ -42,6 +43,8 @@ _ok_preflight_env() {
   export OS_RELEASE_FILE="$TMP/os-release" PREFLIGHT_EUID=0 PREFLIGHT_MIN_GB=0
   printf '#!/bin/sh\necho "State Recv-Q Send-Q Local Address:Port"\n' > "$TMP/ss"; chmod +x "$TMP/ss"
   export SS_CMD="$TMP/ss"
+  mkdir -p "$TMP/bin"; printf '#!/bin/sh\ncase "$1" in ps) [ -n "$FAKE_OWN_STACK" ] && echo abc;; inspect) [ -n "$FAKE_FOREIGN" ] && echo "$FAKE_FOREIGN" || exit 1;; esac\nexit 0\n' > "$TMP/bin/docker"
+  chmod +x "$TMP/bin/docker"; export PATH="$TMP/bin:$PATH"
   INSTALL_DIR="$REPO_ROOT"
 }
 test_preflight_ok() { _load_common; _ok_preflight_env; DRY_RUN=0; preflight; }
@@ -74,4 +77,27 @@ test_preflight_rejects_missing_compose_file() {
 test_preflight_rejects_low_disk() {
   _load_common; _ok_preflight_env; DRY_RUN=0; PREFLIGHT_MIN_GB=99999999
   out="$( (preflight) 2>&1 )" && return 1; assert_contains "$out" "disk"
+}
+
+test_args_rclone_remote() { _load_common; parse_args --rclone-remote gdrive-x; assert_eq "$RCLONE_REMOTE" gdrive-x; }
+
+test_preflight_allows_busy_ports_when_own_stack_running() {
+  _load_common; _ok_preflight_env; DRY_RUN=0; export FAKE_OWN_STACK=1
+  printf '#!/bin/sh\necho "tcp LISTEN 0 511 0.0.0.0:80 0.0.0.0:*"\necho "udp UNCONN 0 0 0.0.0.0:1812 0.0.0.0:*"\n' > "$SS_CMD"
+  preflight
+}
+test_preflight_rejects_foreign_golden_container() {
+  _load_common; _ok_preflight_env; DRY_RUN=0; export FAKE_FOREIGN=airlink3-golden
+  out="$( (preflight) 2>&1 )" && return 1
+  assert_contains "$out" "airlink3-golden"; assert_contains "$out" "another"
+}
+test_only_still_runs_preflight() {
+  _ok_preflight_env; export FAKE_FOREIGN=airlink3-golden
+  out="$(bash "$REPO_ROOT/deploy/install.sh" --dry-run --only restore_db 2>&1)" && return 1
+  assert_contains "$out" "another"
+}
+test_only_unknown_step_fails() {
+  _ok_preflight_env
+  out="$(bash "$REPO_ROOT/deploy/install.sh" --dry-run --only restor_db 2>&1)" && return 1
+  assert_contains "$out" "restor_db"
 }

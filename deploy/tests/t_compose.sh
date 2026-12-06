@@ -27,3 +27,8 @@ test_compose_nms_vpn_gated() {
   echo "NMS_VPN_CONFIG=/vpn/olt.ovpn" >> "$TMP/.env"
   assert_contains "$(docker compose -f "$COMPOSE" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config)" /vpn/olt.ovpn
 }
+
+test_compose_default_network_pinned_for_cron_scripts() {
+  out="$(_cfg config)"
+  assert_contains "$out" 172.21.0.0/16; assert_contains "$out" 172.21.0.2
+}

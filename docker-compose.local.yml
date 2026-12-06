@@ -51,6 +51,9 @@ services:
       - ./docker/mariadb/initdb.local:/docker-entrypoint-initdb.d:ro
     networks:
       default:
+        # Fixed address: correlate_cpe_serials.py / sync_ont_optical.py reach the DB at
+        # 172.21.0.2:3306 from inside the NMS network namespace.
+        ipv4_address: 172.21.0.2
       golden_link:
         # The stock `sql` module in the FreeRADIUS image and its entrypoint
         # both look for a host named `mariadb`.
@@ -215,6 +218,9 @@ services:
 
 networks:
   default:
+    ipam:
+      config:
+        - subnet: 172.21.0.0/16
   # Fixed subnet: the `golden_docker` client in clients-golden.conf matches 172.30.0.0/16.
   golden_link:
     name: airlink_golden_local_net

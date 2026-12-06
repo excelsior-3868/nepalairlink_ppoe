@@ -75,3 +75,29 @@ test_backup_script_rotates_old_local_files() {
   bash "$REPO_ROOT/deploy/backup-golden-db.sh" || true
   [ ! -e "$TMP/bk/airlink_golden_old.sql.gz" ]
 }
+
+test_firewall_allows_custom_ssh_port() {
+  _load_ops; mkdir -p "$TMP/bin"
+  printf '#!/bin/sh\necho "port 2222"\necho "port 22"\n' > "$TMP/bin/sshd"; chmod +x "$TMP/bin/sshd"
+  export SSHD_CMD="$TMP/bin/sshd"; out="$(setup_firewall)"
+  assert_contains "$out" "ufw limit 2222/tcp"; assert_contains "$out" "ufw limit 22/tcp"
+  a="$(_line_no "$out" 'ufw limit 2222/tcp')"; b="$(_line_no "$out" 'ufw --force enable')"; [ "$a" -lt "$b" ]
+}
+test_firewall_ssh_port_from_session_when_sshd_unreadable() {
+  _load_ops; printf '#!/bin/sh\nexit 1\n' > "$TMP/sshd"; chmod +x "$TMP/sshd"
+  export SSHD_CMD="$TMP/sshd" SSH_CONNECTION="10.0.0.5 51000 10.0.0.9 2200"
+  out="$(setup_firewall)"; unset SSH_CONNECTION
+  assert_contains "$out" "ufw limit 2200/tcp"; assert_contains "$out" "ufw limit 22/tcp"
+}
+test_cron_sets_rclone_remote_when_given() {
+  _load_ops; export CRON_DIR="$TMP"; DRY_RUN=0; RCLONE_REMOTE=gdrive-x install_cron
+  assert_contains "$(cat "$TMP/airlink-golden")" "RCLONE_REMOTE=gdrive-x"
+}
+test_backup_uses_local_specific_drive_dir_and_name() {
+  _backup_env 'head -c 4000 /dev/urandom | base64'
+  printf '#!/bin/sh\necho "$@" >> "$TMP/rclone.log"\n[ "$1" = listremotes ] && echo "gdrive:"\nexit 0\n' > "$TMP/bin/rclone"; chmod +x "$TMP/bin/rclone"
+  TMP="$TMP" bash "$REPO_ROOT/deploy/backup-golden-db.sh"
+  assert_contains "$(cat "$TMP/rclone.log")" "airlink-backups/golden-local"
+  assert_not_contains "$(cat "$TMP/rclone.log")" "airlink-backups/golden "
+  n="$(ls "$TMP/bk")"; assert_contains "$n" "airlink_golden_$(hostname -s)_"
+}

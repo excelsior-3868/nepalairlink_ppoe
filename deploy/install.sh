@@ -11,7 +11,16 @@ STEPS=(show_context preflight install_packages write_env place_vpn place_radius_
 
 parse_args "$@"
 
-want() { [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
+# These two always run, even with --only: they are the guard against pointing the installer
+# at the wrong host.
+ALWAYS=" show_context preflight "
+if [ -n "$ONLY" ]; then
+  IFS=, read -ra _req <<<"$ONLY"
+  for _n in "${_req[@]}"; do
+    [[ " ${STEPS[*]} " == *" $_n "* ]] || die "unknown step '$_n' in --only (steps: ${STEPS[*]})"
+  done
+fi
+want() { [[ "$ALWAYS" == *" $1 "* ]] && return 0; [ -z "$ONLY" ] || [[ ",$ONLY," == *",$1,"* ]]; }
 for step in "${STEPS[@]}"; do
   want "$step" || continue
   if declare -F "$step" >/dev/null; then

@@ -41,7 +41,7 @@ place_radius_clients() {
   fi
   [ -r "$RADIUS_CLIENTS_FILE" ] || die "cannot read RADIUS clients file $RADIUS_CLIENTS_FILE"
   local secret tmp
-  secret="$(grep -E '^RADIUS_DOCKER_NETWORKS_SECRET=' "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-)"
+  secret="$(grep -E '^RADIUS_DOCKER_NETWORKS_SECRET=' "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2- || true)"
   tmp="$(umask 077; mktemp -d)"
   prepare_radius_clients "$RADIUS_CLIENTS_FILE" "$tmp/clients-golden.conf" "$secret"
 

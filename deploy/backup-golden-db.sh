@@ -10,14 +10,17 @@ DATABASES="${DATABASES:-airlink_golden}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/airlink-golden}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive}"
-DRIVE_DIR="${DRIVE_DIR:-airlink-backups/golden}"
+# Deliberately NOT the live server's airlink-backups/golden, and host-tagged file names:
+# a copy must never overwrite or be mistaken for the live server's nightly backups.
+DRIVE_DIR="${DRIVE_DIR:-airlink-backups/golden-local}"
+HOST_TAG="$(hostname -s)"
 
 log() { echo "[$(date '+%F %T')] $*"; }
 
 mkdir -p "$BACKUP_DIR"
 umask 077
 stamp="$(date +%F_%H%M)"
-file="$BACKUP_DIR/airlink_golden_${stamp}.sql.gz"
+file="$BACKUP_DIR/airlink_golden_${HOST_TAG}_${stamp}.sql.gz"
 tmp="$file.partial"
 trap 'rm -f "$tmp"' EXIT
 
@@ -38,9 +41,10 @@ log "wrote $file ($(du -h "$file" | cut -f1))"
 find "$BACKUP_DIR" -name "airlink_golden_*.sql.gz" -mtime +"$((RETENTION_DAYS - 1))" -delete
 
 if ! command -v rclone >/dev/null; then log "ERROR: rclone not installed; local backup only"; exit 2; fi
-if ! rclone listremotes | grep -qx "${RCLONE_REMOTE}:"; then
+remotes="$(rclone listremotes || true)"   # no pipe into grep -q: SIGPIPE + pipefail
+if ! grep -qx "${RCLONE_REMOTE}:" <<<"$remotes"; then
   log "ERROR: rclone remote '${RCLONE_REMOTE}' not configured; local backup only"; exit 2
 fi
 rclone copy "$file" "${RCLONE_REMOTE}:${DRIVE_DIR}" --retries 3
-rclone delete "${RCLONE_REMOTE}:${DRIVE_DIR}" --min-age "${RETENTION_DAYS}d" --include "airlink_golden_*.sql.gz"
+rclone delete "${RCLONE_REMOTE}:${DRIVE_DIR}" --min-age "${RETENTION_DAYS}d" --include "airlink_golden_${HOST_TAG}_*.sql.gz"
 log "uploaded to ${RCLONE_REMOTE}:${DRIVE_DIR}; done"

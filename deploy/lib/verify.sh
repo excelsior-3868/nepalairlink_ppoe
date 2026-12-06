@@ -15,8 +15,8 @@ verify_stack() {
     echo "+ verify: containers, web, /api/nms, UDP 1812, freeradius -Cx, radius settings, radclient probe, row counts, jobs state"; return 0
   fi
   FAILS=0
-  local port; port="$(grep -E '^GOLDEN_WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2-)"; port="${port:-80}"
-  local secret; secret="$(grep -E '^RADIUS_DOCKER_NETWORKS_SECRET=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2-)"
+  local port; port="$(grep -E '^GOLDEN_WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- || true)"; port="${port:-80}"
+  local secret; secret="$(grep -E '^RADIUS_DOCKER_NETWORKS_SECRET=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- || true)"
   local fr=airlink-golden-freeradius c
 
   for c in airlink-mariadb-golden $fr airlink-backend-golden airlink-nms-golden airlink-frontend-golden; do
@@ -29,7 +29,8 @@ verify_stack() {
   code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/api/nms/" 2>/dev/null || true)"
   case "$code" in 502|503|504|000|"") _fail "NMS via nginx /api/nms/ → ${code:-no response}";; *) _pass "NMS via nginx /api/nms/ → $code";; esac
 
-  "${SS_CMD:-ss}" -lnu 2>/dev/null | grep -Eq '[:.]1812[[:space:]]' && _pass "UDP 1812 listening" || _fail "UDP 1812 not listening"
+  local listing; listing="$("${SS_CMD:-ss}" -lnu 2>/dev/null || true)"
+  grep -Eq '[:.]1812[[:space:]]' <<<"$listing" && _pass "UDP 1812 listening" || _fail "UDP 1812 not listening"
 
   # --- RADIUS configuration ---
   _check "freeradius config check (freeradius -Cx)" docker exec "$fr" freeradius -Cx -lstdout

@@ -84,3 +84,29 @@ test_drive_fetch_fails_when_none() {
   _load_restore; printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/rclone"; chmod +x "$TMP/bin/rclone"
   assert_fails fetch_dump_from_drive
 }
+
+test_restore_fails_closed_on_count_error() {
+  _load_restore; _good_dump
+  cat > "$TMP/bin/docker" <<'D'
+#!/bin/sh
+case "$*" in *information_schema*) exit 1;; *"exec -i"*) cat > "$TMP/restored.sql";; esac
+exit 0
+D
+  out="$( (restore_db) 2>&1 )" && return 1
+  assert_contains "$out" "database"; [ ! -e "$TMP/restored.sql" ]
+}
+test_restore_refuses_after_incomplete_previous_restore() {
+  _load_restore; _good_dump; touch "$INSTALL_DIR/.restore-in-progress"
+  out="$( (FAKE_TABLES=0 restore_db) 2>&1 )" && return 1
+  assert_contains "$out" "incomplete"; [ ! -e "$TMP/restored.sql" ]
+}
+test_restore_force_overrides_incomplete_marker_and_clears_it() {
+  _load_restore; _good_dump; touch "$INSTALL_DIR/.restore-in-progress"; FORCE_RESTORE=1
+  restore_db; assert_file "$TMP/restored.sql"; [ ! -e "$INSTALL_DIR/.restore-in-progress" ]
+}
+test_restore_marker_left_when_restore_fails() {
+  _load_restore; _good_dump
+  printf '#!/bin/sh\ncase "$*" in *information_schema*) echo 0;; *"exec -i"*) cat >/dev/null; exit 1;; esac\nexit 0\n' > "$TMP/bin/docker"
+  ( restore_db ) >/dev/null 2>&1 && return 1
+  assert_file "$INSTALL_DIR/.restore-in-progress"
+}
