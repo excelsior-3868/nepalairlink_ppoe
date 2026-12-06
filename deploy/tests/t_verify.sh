@@ -39,6 +39,9 @@ test_verify_dry_run() { _load_verify; DRY_RUN=1; assert_contains "$(verify_stack
 
 test_full_dry_run_order() {
   _ok_preflight_env
+  # A real .env may already exist at the repo root (the live checkout has one): the
+  # dry-run must neither create nor modify it.
+  before="$(stat -c '%Y %s' "$REPO_ROOT/.env" 2>/dev/null || echo none)"
   printf 'RADIUS_DOCKER_NETWORKS_SECRET=s\n' > "$TMP/s.env"
   head -c 3000 /dev/urandom | base64 > "$TMP/d.sql"; echo 'CREATE TABLE t(a int);' >> "$TMP/d.sql"
   out="$(bash "$REPO_ROOT/deploy/install.sh" --dry-run --secrets "$TMP/s.env" --db-dump "$TMP/d.sql" --only show_context,preflight,install_packages,write_env,place_vpn,place_radius_clients,db_up,restore_db,stack_up,setup_firewall,install_cron,verify_stack 2>&1)"
@@ -48,5 +51,6 @@ test_full_dry_run_order() {
     [ -n "$n" ] && [ "$n" -gt "$last" ] || { echo "step $step out of order or missing"; return 1; }
     last="$n"
   done
-  [ ! -e "$REPO_ROOT/.env" ] || { echo ".env created during dry-run"; return 1; }
+  after="$(stat -c '%Y %s' "$REPO_ROOT/.env" 2>/dev/null || echo none)"
+  [ "$before" = "$after" ] || { echo ".env changed during dry-run ($before -> $after)"; return 1; }
 }
