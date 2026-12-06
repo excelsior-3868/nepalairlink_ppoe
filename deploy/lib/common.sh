@@ -89,3 +89,11 @@ preflight() {
   done
   log "preflight ok"
 }
+
+# write_file PATH MODE  — content on stdin. Dry-run only reports.
+write_file() {
+  local path="$1" mode="$2"
+  if [ "$DRY_RUN" = 1 ]; then cat >/dev/null; echo "+ write $path (mode $mode)"; return 0; fi
+  local tmp; tmp="$(umask 077; mktemp "$path.XXXXXX")"
+  cat > "$tmp"; chmod "$mode" "$tmp"; mv "$tmp" "$path"
+}
