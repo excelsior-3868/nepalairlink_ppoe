@@ -22,7 +22,8 @@ if nsenter -t "$pid" -n ip link show tun0 >/dev/null 2>&1; then
 fi
 
 if [ "$ok" = 1 ]; then
-  [ -s "$STATE/fails" ] && log "tunnel recovered after $(cat "$STATE/fails") failed check(s)"
+  prev=$(cat "$STATE/fails" 2>/dev/null || echo 0)
+  [ "$prev" -gt 0 ] && log "tunnel recovered after $prev failed check(s)"
   echo 0 > "$STATE/fails"; exit 0
 fi
 
