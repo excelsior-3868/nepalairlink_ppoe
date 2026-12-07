@@ -37,3 +37,14 @@ docker exec -e U="$GENIEACS_ACS_USER" -e P="$GENIEACS_ACS_PASS" genieacs-mongo m
 ```
 Use the same user/password in the OLT `tr069-server-profile`. Test: an Inform without/with wrong digest gets 401; correct gets 200
 (GenieACS ties the digest nonce to a session cookie, so a naive `curl --digest` test returns 400 "Invalid session").
+
+## Accessing the admin UI
+The UI listens on 127.0.0.1:3000 of the server only. From your PC:
+
+```bash
+ssh -L 3000:127.0.0.1:3000 <user>@169.58.174.21     # keep this session open
+# then browse to http://localhost:3000
+```
+Login: `GENIEACS_UI_USER` / `GENIEACS_UI_PASS` in `deploy/genieacs/.env` (random password; `grep GENIEACS_UI deploy/genieacs/.env` on the server).
+First-run seed (admin role, permissions, default presets/provisions, device page layout) was done via `POST /init`;
+the default `admin/admin` it creates was replaced immediately (PBKDF2-SHA512, 10000 iterations, 128 bytes, hex, random salt).
