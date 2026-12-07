@@ -25,3 +25,15 @@ docker compose -f docker-compose.genieacs.yml up -d --build
 If ONTs egress from a different address, add it (`! -s` takes one address; use an ipset or a second ACCEPT rule above it).
 IPv6 is blocked by ufw6 (INPUT policy DROP, no rule for 7547). Keep 7557/3000/7567 on 127.0.0.1.
 Set an ACS username/password on the OLT TR-069 profile; the UI has no login yet (localhost-only) - create an admin before widening access.
+
+## ACS credentials (ONT -> ACS)
+Username/password live in `.env` (`GENIEACS_ACS_USER`, `GENIEACS_ACS_PASS`, git-ignored). They are enforced by the
+GenieACS config key `cwmp.auth`, stored in Mongo (persisted in the `genieacs_mongo` volume). Re-apply after a fresh volume:
+
+```bash
+. ./.env
+docker exec -e U="$GENIEACS_ACS_USER" -e P="$GENIEACS_ACS_PASS" genieacs-mongo mongosh --quiet genieacs --eval \
+ 'db.config.updateOne({_id:"cwmp.auth"},{$set:{value:`AUTH("${process.env.U}", "${process.env.P}")`}},{upsert:true})'
+```
+Use the same user/password in the OLT `tr069-server-profile`. Test: an Inform without/with wrong digest gets 401; correct gets 200
+(GenieACS ties the digest nonce to a session cookie, so a naive `curl --digest` test returns 400 "Invalid session").
