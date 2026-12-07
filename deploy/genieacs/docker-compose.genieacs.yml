@@ -25,7 +25,7 @@ services:
     <<: *genie
     container_name: genieacs-cwmp
     command: ["genieacs-cwmp"]
-    ports: ["127.0.0.1:7547:7547"]
+    ports: ["7547:7547"]   # public bind; restricted to the NAS address by DOCKER-USER (ufw after.rules)
     mem_limit: 192m
   nbi:
     <<: *genie

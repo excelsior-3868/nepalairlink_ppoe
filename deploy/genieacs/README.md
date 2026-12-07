@@ -10,13 +10,18 @@ docker compose -f docker-compose.genieacs.yml up -d --build
 
 | Port | Service | Bound to |
 |---|---|---|
-| 7547 | CWMP (ONTs connect here) | 127.0.0.1 |
+| 7547 | CWMP (ONTs connect here) | 0.0.0.0, but only 182.93.80.178 (the NAS) is allowed through |
 | 7557 | NBI (REST API for the billing app) | 127.0.0.1 |
 | 7567 | file server | 127.0.0.1 |
 | 3000 | admin UI | 127.0.0.1 (`ssh -L 3000:127.0.0.1:3000 <host>`) |
 
-**Not exposed on purpose.** Docker-published ports bypass UFW. Before pointing ONTs at it, expose 7547 only
-(e.g. publish it and restrict the source with an iptables `DOCKER-USER` rule to the ONTs' egress NAT address),
-and set ACS username/password on the ONT/OLT profile. Keep 7557/3000 private.
+**CWMP exposure.** Docker-published ports bypass UFW INPUT, so 7547 is restricted in `DOCKER-USER`
+(persisted in `/etc/ufw/after.rules`, next to the existing port-8000 rule):
 
-UI has no login yet (no users in Mongo); it is localhost-only. Create an admin user before any wider exposure.
+```
+-A DOCKER-USER -i eth0 -p tcp -m conntrack --ctorigdstport 7547 --ctdir ORIGINAL ! -s 182.93.80.178 -j DROP
+```
+
+If ONTs egress from a different address, add it (`! -s` takes one address; use an ipset or a second ACCEPT rule above it).
+IPv6 is blocked by ufw6 (INPUT policy DROP, no rule for 7547). Keep 7557/3000/7567 on 127.0.0.1.
+Set an ACS username/password on the OLT TR-069 profile; the UI has no login yet (localhost-only) - create an admin before widening access.
