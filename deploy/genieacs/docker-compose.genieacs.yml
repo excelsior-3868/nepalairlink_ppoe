@@ -1,0 +1,49 @@
+# GenieACS (TR-069 ACS) pilot for ONT WiFi/reboot management.
+# Everything is bound to 127.0.0.1 on purpose: Docker-published ports bypass UFW, so CWMP (7547)
+# must only be exposed deliberately (see README). Admin UI: ssh -L 3000:127.0.0.1:3000 <host>.
+name: genieacs
+x-genie: &genie
+  build: .
+  image: airlink-genieacs:1.2.13
+  restart: unless-stopped
+  depends_on: [mongo]
+  environment: &env
+    GENIEACS_MONGODB_CONNECTION_URL: mongodb://mongo/genieacs
+    GENIEACS_UI_JWT_SECRET: ${GENIEACS_JWT_SECRET:?set GENIEACS_JWT_SECRET in .env}
+    GENIEACS_EXT_DIR: /opt/genieacs/ext
+    GENIEACS_DEBUG_FILE: ""
+
+services:
+  mongo:
+    image: mongo:6
+    container_name: genieacs-mongo
+    restart: unless-stopped
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
+    volumes: [genieacs_mongo:/data/db]
+    mem_limit: 512m
+  cwmp:
+    <<: *genie
+    container_name: genieacs-cwmp
+    command: ["genieacs-cwmp"]
+    ports: ["127.0.0.1:7547:7547"]
+    mem_limit: 192m
+  nbi:
+    <<: *genie
+    container_name: genieacs-nbi
+    command: ["genieacs-nbi"]
+    ports: ["127.0.0.1:7557:7557"]
+    mem_limit: 128m
+  fs:
+    <<: *genie
+    container_name: genieacs-fs
+    command: ["genieacs-fs"]
+    ports: ["127.0.0.1:7567:7567"]
+    mem_limit: 128m
+  ui:
+    <<: *genie
+    container_name: genieacs-ui
+    command: ["genieacs-ui"]
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 192m
+volumes:
+  genieacs_mongo:
