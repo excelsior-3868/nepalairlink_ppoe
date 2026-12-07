@@ -9,3 +9,8 @@ install -m 644 "$d/ovpn-mss-clamp.service" /etc/systemd/system/ovpn-mss-clamp.se
 systemctl daemon-reload
 systemctl enable --now ovpn-mss-clamp.service
 iptables -t mangle -S | grep TCPMSS
+
+# Tunnel health check (cron, every 2 min): re-applies the clamp, restarts the NMS container after 8 min down.
+install -m 755 "$d/ovpn-health.sh" /usr/local/sbin/ovpn-health.sh
+CRON='*/2 * * * * /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /usr/local/sbin/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1'
+crontab -l 2>/dev/null | grep -qF ovpn-health.sh || { crontab -l 2>/dev/null; echo "$CRON"; } | crontab -
