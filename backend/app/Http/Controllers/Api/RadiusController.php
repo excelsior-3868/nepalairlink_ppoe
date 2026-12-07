@@ -65,6 +65,7 @@ class RadiusController extends Controller
                 'oi.rx_power_dbm as ont_rx_power',
                 'oi.run_state as ont_run_state',
                 'oi.last_seen_at as ont_optical_updated_at',
+                'oi.id as ont_inventory_id',
                 'oi.olt_id as ont_olt_id',
                 'olt_dev.name as ont_olt_name',
                 'olt_dev.vendor as ont_olt_vendor',

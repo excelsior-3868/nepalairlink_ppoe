@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo } from 'react'
 import { motion } from 'framer-motion'
-import { Wifi, RefreshCw, Power, Search, Database, Clock, Laptop, ShieldAlert, CheckCircle2, AlertTriangle, Activity, Router, Users, Server } from 'lucide-react'
+import { Wifi, RefreshCw, Power, RotateCcw, Search, Database, Clock, Laptop, ShieldAlert, CheckCircle2, AlertTriangle, Activity, Router, Users, Server } from 'lucide-react'
 import { api } from '../lib/api'
-import { nmsApi, Olt } from '../lib/nmsApi'
+import { nmsApi, Olt, errMsg } from '../lib/nmsApi'
 import { useAuth } from '../lib/auth'
 import { useBranding } from '../lib/branding'
 import { formatBytes, gb, num, date, datet } from '../lib/format'
@@ -20,6 +20,8 @@ interface OnlineSession {
   onu_serial_number?: string | null
   ont_rx_power?: number | null
   ont_olt_name?: string | null
+  ont_olt_id?: number | null
+  ont_inventory_id?: number | null
   ont_name?: string | null
   ont_optical_updated_at?: string | null
   ip_address?: string
@@ -86,6 +88,8 @@ export default function OnlineUsers() {
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [confirmDisconnect, setConfirmDisconnect] = useState<{ open: boolean; username: string | null; label: string | null }>({ open: false, username: null, label: null })
+  const [restartingId, setRestartingId] = useState<number | null>(null)
+  const [confirmRestart, setConfirmRestart] = useState<{ open: boolean; oltId: number | null; ontId: number | null; label: string | null }>({ open: false, oltId: null, ontId: null, label: null })
   const [selectedForUsage, setSelectedForUsage] = useState<OnlineSession | null>(null)
   const [page, setPage] = useState(1)
   const [perPage, setPerPage] = useState(10)
@@ -210,6 +214,21 @@ export default function OnlineUsers() {
       setMsg({ ok: false, text: e.response?.data?.message || `Failed to disconnect ${username}.` })
     } finally {
       setDisconnecting(null)
+    }
+  }
+
+  const handleRestartCpe = async (oltId: number, ontId: number, label: string) => {
+    setRestartingId(ontId)
+    setMsg(null)
+    try {
+      // Reboots the ONT through the OLT (NMS). The NMS enforces a 60s cooldown per ONT.
+      const res = await nmsApi.post(`/olts/${oltId}/onts/${ontId}/reboot`)
+      setMsg({ ok: true, text: res.data?.message || `Restart command sent to ${label}.` })
+    } catch (e) {
+      setMsg({ ok: false, text: errMsg(e) })
+    } finally {
+      setRestartingId(null)
+      setConfirmRestart({ open: false, oltId: null, ontId: null, label: null })
     }
   }
 
@@ -470,6 +489,7 @@ export default function OnlineUsers() {
                   <th>Connected Since</th>
                   <th>Data Volume</th>
                   <th>Reseller/OLT</th>
+                  {!isSeller && <th>Action</th>}
                 </tr>
               </thead>
               <tbody>
@@ -641,6 +661,24 @@ export default function OnlineUsers() {
                         <div className="text-[10px] font-mono text-slate-400" title="ONT name">{s.ont_name}</div>
                       )}
                     </td>
+                    {!isSeller && (
+                      <td onClick={(e) => e.stopPropagation()}>
+                        {s.ont_olt_id && s.ont_inventory_id ? (
+                          <button
+                            type="button"
+                            disabled={restartingId === s.ont_inventory_id}
+                            onClick={() => setConfirmRestart({ open: true, oltId: s.ont_olt_id!, ontId: s.ont_inventory_id!, label: s.customer_username || s.username })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition cursor-pointer"
+                            title="Restart this customer's ONT/CPE through the OLT"
+                          >
+                            <RotateCcw size={12} className={restartingId === s.ont_inventory_id ? 'animate-spin' : ''} />
+                            <span>{restartingId === s.ont_inventory_id ? 'Restarting…' : 'Restart CPE'}</span>
+                          </button>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                    )}
                   </motion.tr>
                 ))}
               </tbody>
@@ -691,6 +729,15 @@ export default function OnlineUsers() {
         confirmText="Disconnect"
         tone="danger"
       />
+      <ConfirmModal
+        open={confirmRestart.open}
+        onClose={() => setConfirmRestart({ open: false, oltId: null, ontId: null, label: null })}
+        onConfirm={() => handleRestartCpe(confirmRestart.oltId!, confirmRestart.ontId!, confirmRestart.label || '')}
+        title="Restart CPE"
+        message={`Restart the ONT/CPE for '${confirmRestart.label}'? The customer's internet will drop for 1–2 minutes.`}
+        confirmText="Restart"
+      />
+
       <SubscriberDetailModal customerId={detailCustomerId} onClose={() => setDetailCustomerId(null)} />
     </div>
   )
