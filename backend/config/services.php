@@ -64,4 +64,25 @@ return [
         'restricted_session_timeout' => (int) env('PPPOE_RESTRICTED_SESSION_TIMEOUT', 3600),
     ],
 
+    // "Account disabled" captive portal (GET /expired), reached by expired
+    // subscribers through the NAS's web proxy. See ExpiredPortalController
+    // for how a request is trusted and mapped to a subscriber.
+    'portal' => [
+        // Shared secret the host nginx portal vhost sends as X-Portal-Secret.
+        // Empty disables identification: everyone gets the generic page.
+        'secret' => env('PORTAL_SECRET', ''),
+        // Public IP(s) the NAS web proxy connects from. Only their
+        // X-Forwarded-For is believed.
+        'trusted_peers' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('PORTAL_TRUSTED_PEERS', ''))
+        ))),
+        // Address ranges handed to restricted subscribers.
+        'client_cidrs' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('PORTAL_CLIENT_CIDRS', '10.100.32.0/21'))
+        ))),
+        // Company name, colour and support phone come from BrandingSetting.
+    ],
+
 ];

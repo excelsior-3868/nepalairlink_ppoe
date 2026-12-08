@@ -121,6 +121,10 @@ services:
       # Namespaces this tenant's client block names (both tenants number
       # their devices from id 1).
       RADIUS_CLIENT_PREFIX: gol_
+      # "Account disabled" captive portal (deploy/portal/README.md)
+      PORTAL_SECRET: ${PORTAL_SECRET:-}
+      PORTAL_TRUSTED_PEERS: ${PORTAL_TRUSTED_PEERS:-}
+      PORTAL_CLIENT_CIDRS: ${PORTAL_CLIENT_CIDRS:-10.100.32.0/21}
     volumes:
       - radius_shared:/var/lib/airlink-radius
       # Whole FreeRADIUS log directory, read-only (same as the Mera stack).

@@ -36,6 +36,11 @@ Route::post('/login/2fa/setup', [AuthController::class, 'twoFactorSetup'])->midd
 Route::post('/login/2fa/verify', [AuthController::class, 'twoFactorVerify'])->middleware('throttle:login');
 Route::get('/settings/branding', [BrandingSettingController::class, 'show']);
 
+// "Account disabled" captive portal for walled-garden PPPoE subscribers.
+// Served to them as http://<portal-host>/expired by the host nginx portal vhost
+// (deploy/portal/). No throttle: every subscriber arrives from the NAS's one IP.
+Route::get('/portal/expired', \App\Http\Controllers\ExpiredPortalController::class);
+
 // --- Authenticated ---
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/me', [AuthController::class, 'me']);
