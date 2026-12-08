@@ -457,13 +457,31 @@ authorize {
 
 	switch &control:Tmp-String-3 {
 		case "expired" {
-			update request {
-				&Module-Failure-Message += "Rejected: PPPoE subscription expired"
+			#  Walled garden: when the billing app has moved an expired
+			#  subscriber onto the restricted MikroTik profile (radreply
+			#  Mikrotik-Group = PPPOE-EXPIRED-PROFILE, written by
+			#  PppoeRadiusService for restricted statuses), let the login
+			#  through so the NAS can show the "account suspended" page.
+			#  Without that row, reject exactly as before; a tenant that never
+			#  writes the row keeps the old behaviour unchanged.
+			if ("%{sql: SELECT 1 FROM radreply \
+					WHERE username = '%{User-Name}' \
+						AND attribute = 'Mikrotik-Group' \
+						AND value = 'PPPOE-EXPIRED-PROFILE' \
+					LIMIT 1}" == "1") {
+				update request {
+					&Module-Failure-Message += "Restricted: PPPoE subscription expired, walled-garden profile"
+				}
 			}
-			update reply {
-				Reply-Message := "Your subscription has expired. Please recharge to continue."
+			else {
+				update request {
+					&Module-Failure-Message += "Rejected: PPPoE subscription expired"
+				}
+				update reply {
+					Reply-Message := "Your subscription has expired. Please recharge to continue."
+				}
+				reject
 			}
-			reject
 		}
 		case "suspended" {
 			update request {
