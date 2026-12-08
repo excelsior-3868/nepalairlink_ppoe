@@ -97,8 +97,9 @@ class ExpiredPortalTest extends TestCase
     {
         $res = $this->viaPortal('10.100.32.15')->assertOk();
 
-        $res->assertSee('Your internet service has been suspended')
-            ->assertSee('Shekhar Test')
+        $res->assertSee('Dear Valued Customer,')
+            ->assertSee('temporarily suspended because of an unpaid balance')
+            ->assertSee('Please clear your dues')
             ->assertSee('109134')
             ->assertSee('shekhar109134')
             ->assertSee('Fiber 50M')
@@ -132,7 +133,7 @@ class ExpiredPortalTest extends TestCase
     public function test_generic_page_without_the_portal_secret(): void
     {
         $this->viaPortal('10.100.32.15', ['X-Portal-Secret' => 'wrong'])
-            ->assertOk()->assertSee('currently unavailable')->assertDontSee('shekhar109134');
+            ->assertOk()->assertSee('Dear Valued Customer,')->assertDontSee('shekhar109134');
 
         $this->get(self::URL, ['X-Portal-Peer' => self::NAS, 'X-Portal-XFF' => '10.100.32.15'])
             ->assertOk()->assertDontSee('shekhar109134');
@@ -160,7 +161,8 @@ class ExpiredPortalTest extends TestCase
 
     public function test_generic_page_when_no_live_session_has_the_address(): void
     {
-        $this->viaPortal('10.100.33.1')->assertOk()->assertSee('currently unavailable');
+        $this->viaPortal('10.100.33.1')->assertOk()
+            ->assertSee('Please clear your dues')->assertDontSee('Amount due');
     }
 
     public function test_stale_session_on_the_same_address_is_ignored(): void
@@ -173,15 +175,15 @@ class ExpiredPortalTest extends TestCase
         $this->viaPortal('10.100.32.15')->assertDontSee('shekhar109134');
     }
 
-    public function test_recharged_customer_sees_restored_message(): void
+    public function test_customer_who_already_paid_sees_no_amount_due(): void
     {
         $this->customer->update(['status' => 'active', 'expires_at' => now()->addDays(30)]);
 
         $this->viaPortal('10.100.32.15')
             ->assertOk()
-            ->assertSee('Your payment has been received')
-            ->assertSee('restart your router')
-            ->assertDontSee('has been suspended');
+            ->assertSee('Dear Valued Customer,')
+            ->assertDontSee('Amount due')
+            ->assertDontSee('shekhar109134');
     }
 
     public function test_portal_company_name_overrides_branding(): void

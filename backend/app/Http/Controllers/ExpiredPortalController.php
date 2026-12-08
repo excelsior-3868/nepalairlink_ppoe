@@ -24,15 +24,15 @@ class ExpiredPortalController extends Controller
         $customer = $resolver->resolve($request);
         $branding = BrandingSetting::find(1);
 
-        $state = match (true) {
-            $customer === null => 'unknown',
-            $customer->status === 'active' => 'restored',
-            default => 'disabled',
-        };
+        // One page for everyone. Account details only for an identified
+        // subscriber who still owes: one who has already paid (and is just
+        // waiting to reconnect) or one we cannot identify sees the message alone.
+        if ($customer && $customer->status === 'active') {
+            $customer = null;
+        }
 
         return response()
             ->view('portal.expired', [
-                'state' => $state,
                 'customer' => $customer,
                 'due' => $customer ? $this->due($customer) : null,
                 'company' => config('services.portal.company_name') ?: ($branding?->property_name ?: 'Airlink'),
