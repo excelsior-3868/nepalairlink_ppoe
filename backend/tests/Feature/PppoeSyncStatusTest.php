@@ -97,12 +97,72 @@ class PppoeSyncStatusTest extends TestCase
         $this->assertEquals('active', $activeGood->status);
         $this->assertEquals('expired', $activeExpired->status);
 
-        // The whole point of this command: an expired subscriber must lose the
-        // radcheck/radreply rows that let them re-authenticate. A still-active
-        // subscriber's rows must be left alone.
-        $this->assertDatabaseMissing('radcheck', ['username' => 'expired_customer']);
-        $this->assertDatabaseMissing('radreply', ['username' => 'expired_customer']);
+        // The whole point of this command: an expired subscriber must lose
+        // full access. By default they keep their credentials but are put in
+        // the restricted (walled-garden) profile, and the paid rate limit is
+        // gone. A still-active subscriber's rows must be left alone.
+        $this->assertDatabaseHas('radcheck', [
+            'username' => 'expired_customer',
+            'attribute' => 'Cleartext-Password',
+            'value' => 'pass2',
+        ]);
+        $this->assertDatabaseHas('radreply', [
+            'username' => 'expired_customer',
+            'attribute' => 'Mikrotik-Group',
+            'value' => 'PPPOE-EXPIRED-PROFILE',
+        ]);
+        $this->assertDatabaseMissing('radreply', [
+            'username' => 'expired_customer',
+            'attribute' => 'Mikrotik-Rate-Limit',
+        ]);
         $this->assertDatabaseHas('radcheck', ['username' => 'good_customer']);
-        $this->assertDatabaseHas('radreply', ['username' => 'good_customer']);
+        $this->assertDatabaseHas('radreply', [
+            'username' => 'good_customer',
+            'attribute' => 'Mikrotik-Rate-Limit',
+        ]);
+    }
+
+    public function test_sync_status_deletes_rows_when_expired_is_not_restricted(): void
+    {
+        // With the walled garden switched off for 'expired', the old
+        // behaviour returns: no rows, so the login is rejected outright.
+        config(['services.pppoe.restricted_statuses' => []]);
+
+        $coaMock = \Mockery::mock(CoaService::class);
+        $coaMock->shouldReceive('disconnectUsername')->once()->with('lapsed')->andReturn([]);
+        $this->app->instance(CoaService::class, $coaMock);
+
+        $this->seed();
+        $admin = $this->makeUser('admin');
+
+        $plan = InternetPlan::create([
+            'name' => 'Plan',
+            'type' => 'pppoe',
+            'plan_type' => 'unlimited',
+            'package_type' => 'wallet',
+            'bandwidth' => '10M/10M',
+            'validity_days' => 30,
+            'selling_price' => 500,
+            'status' => 'active',
+            'created_by' => $admin->id,
+        ]);
+
+        PppoeCustomer::create([
+            'username' => 'lapsed',
+            'password' => 'pw',
+            'full_name' => 'Lapsed',
+            'plan_id' => $plan->id,
+            'owner_id' => $admin->id,
+            'status' => 'active',
+            'expires_at' => now()->subHour(),
+        ]);
+        DB::table('radcheck')->insert([
+            'username' => 'lapsed', 'attribute' => 'Cleartext-Password', 'op' => ':=', 'value' => 'pw',
+        ]);
+
+        Artisan::call('pppoe:sync-status');
+
+        $this->assertDatabaseMissing('radcheck', ['username' => 'lapsed']);
+        $this->assertDatabaseMissing('radreply', ['username' => 'lapsed']);
     }
 }

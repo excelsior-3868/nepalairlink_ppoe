@@ -250,15 +250,18 @@ class PppoeCustomerService
 
     /**
      * Suspend a customer.
-     * radcheck/radreply are deleted so the account can't re-authenticate —
-     * no FreeRADIUS-side gate exists to reject on status alone. resume()
-     * rebuilds these rows via rebuildRadiusRows().
+     * radcheck/radreply are rebuilt for the 'suspended' status — no
+     * FreeRADIUS-side gate exists to reject on status alone, so the rows are
+     * the gate. By default that means no rows (login rejected); if
+     * 'suspended' is listed in services.pppoe.restricted_statuses the
+     * customer lands in the restricted walled-garden profile instead.
+     * resume() rebuilds the rows for the resumed status.
      */
     public function suspend(User $actor, PppoeCustomer $customer): PppoeCustomer
     {
         DB::transaction(function () use ($customer) {
             $customer->update(['status' => 'suspended']);
-            $this->deleteRadiusRows($customer->username);
+            $this->rebuildRadiusRows($customer);
         });
 
         try {

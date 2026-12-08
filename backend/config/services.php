@@ -49,6 +49,19 @@ return [
 
     'pppoe' => [
         'username_prefix' => env('PPPOE_USERNAME_PREFIX', 'KHPPOE'),
+
+        // Walled garden: subscribers in these statuses keep their credentials
+        // but authenticate into a restricted MikroTik PPP profile (expired pool,
+        // portal-only firewall) instead of being rejected. The profile must
+        // exist on every NAS before this is enabled — see PppoeRadiusService.
+        'restricted_statuses' => array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) env('PPPOE_RESTRICTED_STATUSES', 'expired'))
+        ))),
+        'restricted_profile' => env('PPPOE_RESTRICTED_PROFILE', 'PPPOE-EXPIRED-PROFILE'),
+        // Forces periodic re-auth so a customer who recharged still lands back
+        // in the normal pool even if the post-recharge CoA disconnect is lost.
+        'restricted_session_timeout' => (int) env('PPPOE_RESTRICTED_SESSION_TIMEOUT', 3600),
     ],
 
 ];

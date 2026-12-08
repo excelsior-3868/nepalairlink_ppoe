@@ -3,22 +3,24 @@
 namespace App\Console\Commands;
 
 use App\Models\PppoeCustomer;
+use App\Services\PppoeCustomerService;
 use App\Services\Radius\CoaService;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Synchronizes PPPoE subscriber statuses based on expiry dates.
  * Runs on a schedule (see routes/console.php).
  *
- * Any active subscriber past expires_at is transitioned to 'expired'.
- * radcheck/radreply rows are deleted so the account actually can't
- * re-authenticate — the comment this replaced claimed a FreeRADIUS-side
- * "subscription expired" state machine handled rejection instead; that
- * mechanism does not exist on this server. Credentials are rebuilt on the
- * next recharge by PppoeRechargeService::recharge() (always calls
- * rebuildRadiusRows(), regardless of prior status).
- * A CoA Disconnect-Request is issued for any active sessions.
+ * Any active subscriber past expires_at is transitioned to 'expired' and
+ * their radcheck/radreply rows are rebuilt for the new status. FreeRADIUS has
+ * no status gate of its own — the rows are the gate — so PppoeRadiusService
+ * decides what an expired subscriber gets: by default a restricted
+ * (walled-garden) MikroTik profile; if 'expired' is removed from
+ * services.pppoe.restricted_statuses, no rows at all (login rejected).
+ * Full rows come back on the next recharge, which sets status=active and
+ * calls rebuildRadiusRows().
+ * A CoA Disconnect-Request is issued so live sessions reconnect under the
+ * new rows immediately.
  */
 class SyncPppoeStatus extends Command
 {
@@ -26,8 +28,10 @@ class SyncPppoeStatus extends Command
 
     protected $description = 'Update PPPoE subscriber statuses from expiry dates and disconnect expired sessions';
 
-    public function __construct(private readonly CoaService $coa)
-    {
+    public function __construct(
+        private readonly CoaService $coa,
+        private readonly PppoeCustomerService $customers,
+    ) {
         parent::__construct();
     }
 
@@ -47,8 +51,7 @@ class SyncPppoeStatus extends Command
 
         foreach ($expiredCustomers as $customer) {
             $customer->update(['status' => 'expired']);
-            DB::table('radcheck')->where('username', $customer->username)->delete();
-            DB::table('radreply')->where('username', $customer->username)->delete();
+            $this->customers->rebuildRadiusRows($customer);
 
             try {
                 $this->coa->disconnectUsername($customer->username);
