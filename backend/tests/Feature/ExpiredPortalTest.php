@@ -31,11 +31,15 @@ class ExpiredPortalTest extends TestCase
             'services.portal.client_cidrs' => ['10.100.32.0/21'],
         ]);
 
-        BrandingSetting::updateOrCreate(['id' => 1], [
+        // id is not fillable, and auto-increment survives the per-test
+        // rollback: force row 1, the one the app reads.
+        BrandingSetting::query()->delete();
+        (new BrandingSetting)->forceFill([
+            'id' => 1,
             'property_name' => 'Golden Net',
             'primary_color' => '#123456',
             'support_phone' => '+9779800000000',
-        ]);
+        ])->save();
 
         $admin = $this->makeUser('admin');
         $reseller = $this->makeUser('reseller', ['parent_id' => $admin->id, 'name' => 'Halesi Agent', 'phone' => '9811111111']);
@@ -176,10 +180,26 @@ class ExpiredPortalTest extends TestCase
             ->assertDontSee('ACCOUNT DISABLED');
     }
 
+    public function test_only_an_inline_raster_logo_is_embedded(): void
+    {
+        $png = 'data:image/png;base64,iVBORw0KGgo=';
+        BrandingSetting::where('id', 1)->update(['logo_url' => $png]);
+        $this->viaPortal('10.100.32.15')->assertSee('src="'.$png.'"', false);
+
+        // An SVG data URI can carry script; an external URL cannot load in the walled garden.
+        foreach (['data:image/svg+xml;base64,PHN2Zz4=', '/storage/branding/logo.png'] as $logo) {
+            BrandingSetting::where('id', 1)->update(['logo_url' => $logo]);
+            $this->viaPortal('10.100.32.15')->assertDontSee('<img', false);
+        }
+    }
+
     public function test_admin_controlled_colour_cannot_inject_css(): void
     {
         BrandingSetting::where('id', 1)->update(['primary_color' => 'red;}</style><script>alert(1)</script>']);
 
-        $this->viaPortal('10.100.32.15')->assertDontSee('<script>alert(1)</script>', false);
+        $this->viaPortal('10.100.32.15')
+            ->assertSee('Golden Net')   // proves the branding row was read
+            ->assertDontSee('<script>alert(1)</script>', false)
+            ->assertSee('--brand: #c62828', false);
     }
 }

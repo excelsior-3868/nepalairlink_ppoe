@@ -39,6 +39,7 @@ class ExpiredPortalController extends Controller
                 'due' => $customer ? $this->due($customer) : null,
                 'company' => $branding?->property_name ?: 'Airlink',
                 'color' => $this->safeColor($branding?->primary_color),
+                'logo' => $this->inlineLogo($branding?->logo_url),
                 'supportPhone' => $branding?->support_phone,
                 'resellerName' => $reseller?->name,
                 'resellerPhone' => $reseller?->phone,
@@ -56,6 +57,15 @@ class ExpiredPortalController extends Controller
         }
 
         return $customer->plan ? (float) $customer->plan->selling_price : null;
+    }
+
+    /**
+     * Only an inline raster logo: the subscriber cannot fetch anything from
+     * another host, and an SVG data URI could carry script.
+     */
+    private function inlineLogo(?string $logo): ?string
+    {
+        return ($logo && preg_match('#^data:image/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$#', $logo)) ? $logo : null;
     }
 
     /** The colour is admin-editable free text and lands in a <style> block. */

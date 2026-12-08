@@ -10,7 +10,8 @@
   :root { --brand: {{ $color }}; --alert: #c62828; --ok: #2e7d32; --ink: #1f2933; --muted: #616e7c; --line: #e4e7eb; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: var(--ink); background: #f5f7fa; line-height: 1.5; }
-  header { background: var(--brand); color: #fff; padding: 14px 20px; font-weight: 600; font-size: 17px; }
+  header { background: var(--brand); color: #fff; padding: 12px 20px; font-weight: 600; font-size: 17px; display: flex; align-items: center; gap: 12px; }
+  header img { height: 36px; width: 36px; object-fit: contain; background: #fff; border-radius: 6px; padding: 2px; }
   .banner { background: var(--alert); color: #fff; text-align: center; padding: 22px 16px; font-size: 24px; font-weight: 700; letter-spacing: .3px; }
   .banner.ok { background: var(--ok); }
   main { max-width: 640px; margin: 0 auto; padding: 24px 20px 40px; }
@@ -28,7 +29,7 @@
 </style>
 </head>
 <body>
-<header>{{ $company }}</header>
+<header>@if ($logo)<img src="{{ $logo }}" alt="">@endif<span>{{ $company }}</span></header>
 
 @if ($state === 'restored')
   <div class="banner ok">Your account is active</div>
