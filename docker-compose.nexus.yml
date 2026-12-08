@@ -1,0 +1,17 @@
+# Overlay for docker-compose.local.yml: names every built image in the Nexus registry.
+#   CI:     docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml build && ... push
+#   Server: docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml pull && ... up -d
+# REGISTRY (e.g. nexus.local:8082) and TAG are required.
+services:
+  app:
+    image: ${REGISTRY:?set REGISTRY}/golden/app:${TAG:-latest}
+  queue:
+    image: ${REGISTRY:?set REGISTRY}/golden/app:${TAG:-latest}
+  scheduler:
+    image: ${REGISTRY:?set REGISTRY}/golden/app:${TAG:-latest}
+  nms:
+    image: ${REGISTRY:?set REGISTRY}/golden/nms:${TAG:-latest}
+  web:
+    image: ${REGISTRY:?set REGISTRY}/golden/web:${TAG:-latest}
+  freeradius:
+    image: ${REGISTRY:?set REGISTRY}/golden/freeradius:${TAG:-latest}
