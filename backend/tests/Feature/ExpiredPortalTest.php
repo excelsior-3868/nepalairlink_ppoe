@@ -192,35 +192,4 @@ class ExpiredPortalTest extends TestCase
 
         $this->viaPortal('10.100.32.15')->assertSee('Golden Hub')->assertDontSee('Golden Net');
     }
-
-    public function test_logo_is_hidden_unless_enabled(): void
-    {
-        BrandingSetting::where('id', 1)->update(['logo_url' => 'data:image/png;base64,iVBORw0KGgo=']);
-
-        $this->viaPortal('10.100.32.15')->assertDontSee('<img', false);
-    }
-
-    public function test_only_an_inline_raster_logo_is_embedded(): void
-    {
-        config(['services.portal.show_logo' => true]);
-        $png = 'data:image/png;base64,iVBORw0KGgo=';
-        BrandingSetting::where('id', 1)->update(['logo_url' => $png]);
-        $this->viaPortal('10.100.32.15')->assertSee('src="'.$png.'"', false);
-
-        // An SVG data URI can carry script; an external URL cannot load in the walled garden.
-        foreach (['data:image/svg+xml;base64,PHN2Zz4=', '/storage/branding/logo.png'] as $logo) {
-            BrandingSetting::where('id', 1)->update(['logo_url' => $logo]);
-            $this->viaPortal('10.100.32.15')->assertDontSee('<img', false);
-        }
-    }
-
-    public function test_admin_controlled_colour_cannot_inject_css(): void
-    {
-        BrandingSetting::where('id', 1)->update(['primary_color' => 'red;}</style><script>alert(1)</script>']);
-
-        $this->viaPortal('10.100.32.15')
-            ->assertSee('Golden Net')   // proves the branding row was read
-            ->assertDontSee('<script>alert(1)</script>', false)
-            ->assertSee('--brand: #c62828', false);
-    }
 }
