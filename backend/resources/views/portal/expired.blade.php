@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Account notice | {{ $company }}</title>
+<title>{{ $company }}</title>
 {{-- Self-contained on purpose: the subscriber cannot reach any other host, so no external fonts, scripts or images. --}}
 <style>
   :root { --ink: #0f172a; --body: #334155; --muted: #64748b; --line: #e2e8f0; --warn: #b45309; }
@@ -13,7 +13,6 @@
   .card { position: relative; max-width: 560px; margin: 48px auto 24px; background: #fff; border-radius: 16px; padding: 36px 32px; box-shadow: 0 12px 32px rgba(15, 23, 42, .10), 0 1px 3px rgba(15, 23, 42, .06); }
   .head { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
   .icon { flex: none; width: 48px; height: 48px; border-radius: 50%; background: #fffbeb; border: 1px solid #fde68a; display: grid; place-items: center; color: var(--warn); }
-  .over { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--warn); }
   .greet { color: var(--ink); font-size: 22px; font-weight: 700; letter-spacing: -.01em; line-height: 1.3; }
   .msg p { font-size: 16px; }
   .msg p + p { margin-top: 10px; }
@@ -21,9 +20,9 @@
   .label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
   .amount { color: var(--ink); font-size: 30px; font-weight: 800; letter-spacing: -.02em; line-height: 1.25; margin-top: 4px; }
   .badges { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
-  .badge { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 6px 12px; border-radius: 999px; background: #f1f5f9; border: 1px solid var(--line); font-size: 13px; line-height: 1.4; }
-  .badge dt { color: var(--muted); }
-  .badge dd { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+  .badge { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 6px 12px; border-radius: 999px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 13px; line-height: 1.4; }
+  .badge dt { color: #1d4ed8; }
+  .badge dd { color: #1e3a8a; font-weight: 700; overflow-wrap: anywhere; }
   footer { text-align: center; color: var(--muted); font-size: 13px; padding: 8px 20px 32px; }
   @media (max-width: 600px) { .card { margin: 16px 12px 20px; padding: 28px 20px; } .greet { font-size: 20px; } }
 </style>
@@ -34,10 +33,7 @@
     <span class="icon" aria-hidden="true">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="12.5"/><line x1="12" y1="16.5" x2="12" y2="16.5"/></svg>
     </span>
-    <div>
-      <p class="over">Account notice</p>
-      <p class="greet">Dear Valued Customer,</p>
-    </div>
+    <p class="greet">Dear Valued Customer,</p>
   </div>
 
   <div class="msg">
