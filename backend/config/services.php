@@ -82,7 +82,11 @@ return [
             'trim',
             explode(',', (string) env('PORTAL_CLIENT_CIDRS', '10.100.32.0/21'))
         ))),
-        // Company name, colour and support phone come from BrandingSetting.
+        // Name shown on the page; empty falls back to BrandingSetting's.
+        'company_name' => env('PORTAL_COMPANY_NAME', ''),
+        // The branding logo (inline images only) is hidden unless enabled.
+        'show_logo' => filter_var(env('PORTAL_SHOW_LOGO', false), FILTER_VALIDATE_BOOL),
+        // Colour comes from BrandingSetting.
     ],
 
 ];

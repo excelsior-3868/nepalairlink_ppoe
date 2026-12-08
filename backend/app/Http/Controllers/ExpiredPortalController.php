@@ -30,19 +30,14 @@ class ExpiredPortalController extends Controller
             default => 'disabled',
         };
 
-        $reseller = $customer?->reseller;
-
         return response()
             ->view('portal.expired', [
                 'state' => $state,
                 'customer' => $customer,
                 'due' => $customer ? $this->due($customer) : null,
-                'company' => $branding?->property_name ?: 'Airlink',
+                'company' => config('services.portal.company_name') ?: ($branding?->property_name ?: 'Airlink'),
                 'color' => $this->safeColor($branding?->primary_color),
-                'logo' => $this->inlineLogo($branding?->logo_url),
-                'supportPhone' => $branding?->support_phone,
-                'resellerName' => $reseller?->name,
-                'resellerPhone' => $reseller?->phone,
+                'logo' => config('services.portal.show_logo') ? $this->inlineLogo($branding?->logo_url) : null,
             ])
             ->header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
             ->header('Pragma', 'no-cache')

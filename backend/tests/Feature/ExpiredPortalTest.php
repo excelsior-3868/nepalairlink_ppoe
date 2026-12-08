@@ -97,15 +97,19 @@ class ExpiredPortalTest extends TestCase
     {
         $res = $this->viaPortal('10.100.32.15')->assertOk();
 
-        $res->assertSee('ACCOUNT DISABLED')
+        $res->assertSee('Your internet service has been suspended')
+            ->assertSee('Shekhar Test')
             ->assertSee('109134')
             ->assertSee('shekhar109134')
             ->assertSee('Fiber 50M')
             ->assertSee('NRs. 1,499.99')
-            ->assertSee('Halesi Agent')
-            ->assertSee('9811111111')
-            ->assertSee('+9779800000000')
             ->assertSee('Golden Net');
+
+        // No contact numbers or reseller names on the page.
+        $res->assertDontSee('Halesi Agent')
+            ->assertDontSee('9811111111')
+            ->assertDontSee('+9779800000000')
+            ->assertDontSee('tel:', false);
 
         $this->assertStringContainsString('no-store', $res->headers->get('Cache-Control'));
     }
@@ -128,7 +132,7 @@ class ExpiredPortalTest extends TestCase
     public function test_generic_page_without_the_portal_secret(): void
     {
         $this->viaPortal('10.100.32.15', ['X-Portal-Secret' => 'wrong'])
-            ->assertOk()->assertSee('INTERNET DISABLED')->assertDontSee('shekhar109134');
+            ->assertOk()->assertSee('currently unavailable')->assertDontSee('shekhar109134');
 
         $this->get(self::URL, ['X-Portal-Peer' => self::NAS, 'X-Portal-XFF' => '10.100.32.15'])
             ->assertOk()->assertDontSee('shekhar109134');
@@ -156,7 +160,7 @@ class ExpiredPortalTest extends TestCase
 
     public function test_generic_page_when_no_live_session_has_the_address(): void
     {
-        $this->viaPortal('10.100.33.1')->assertOk()->assertSee('INTERNET DISABLED');
+        $this->viaPortal('10.100.33.1')->assertOk()->assertSee('currently unavailable');
     }
 
     public function test_stale_session_on_the_same_address_is_ignored(): void
@@ -175,13 +179,28 @@ class ExpiredPortalTest extends TestCase
 
         $this->viaPortal('10.100.32.15')
             ->assertOk()
-            ->assertSee('Your account is active')
+            ->assertSee('Your payment has been received')
             ->assertSee('restart your router')
-            ->assertDontSee('ACCOUNT DISABLED');
+            ->assertDontSee('has been suspended');
+    }
+
+    public function test_portal_company_name_overrides_branding(): void
+    {
+        config(['services.portal.company_name' => 'Golden Hub']);
+
+        $this->viaPortal('10.100.32.15')->assertSee('Golden Hub')->assertDontSee('Golden Net');
+    }
+
+    public function test_logo_is_hidden_unless_enabled(): void
+    {
+        BrandingSetting::where('id', 1)->update(['logo_url' => 'data:image/png;base64,iVBORw0KGgo=']);
+
+        $this->viaPortal('10.100.32.15')->assertDontSee('<img', false);
     }
 
     public function test_only_an_inline_raster_logo_is_embedded(): void
     {
+        config(['services.portal.show_logo' => true]);
         $png = 'data:image/png;base64,iVBORw0KGgo=';
         BrandingSetting::where('id', 1)->update(['logo_url' => $png]);
         $this->viaPortal('10.100.32.15')->assertSee('src="'.$png.'"', false);

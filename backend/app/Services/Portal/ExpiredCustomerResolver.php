@@ -72,7 +72,7 @@ class ExpiredCustomerResolver
             return null;
         }
 
-        return PppoeCustomer::with(['plan', 'reseller'])
+        return PppoeCustomer::with('plan')
             ->where('username', $session->username)
             ->first();
     }

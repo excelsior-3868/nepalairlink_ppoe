@@ -29,6 +29,8 @@ cat >> /home/airlink_golden/.env <<EOF
 PORTAL_SECRET=$S
 PORTAL_TRUSTED_PEERS=182.93.80.178,111.119.46.2
 PORTAL_CLIENT_CIDRS=10.100.32.0/21
+PORTAL_COMPANY_NAME=Golden Hub
+PORTAL_SHOW_LOGO=false
 EOF
 
 cp deploy/portal/golden-disabled.nepalairlink.com.conf /etc/nginx/sites-enabled/
