@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import { Wifi, RefreshCw, Power, Search, Database, Clock, Laptop, Users, ShieldAlert, CheckCircle2, AlertTriangle, Activity } from 'lucide-react'
+import { Wifi, RefreshCw, Power, Search, Database, Clock, Laptop, Users, CheckCircle2, AlertTriangle, Activity } from 'lucide-react'
 import { api } from '../lib/api'
 import { formatBytes, gb, num, date, datet } from '../lib/format'
 import { GlassCard, Modal, Spinner, EmptyState } from './ui'
 import { LiveUsageGraphModal } from './LiveUsageGraphModal'
+import { SessionStatusBadge } from './SessionStatusBadge'
 
 interface OnlineSession {
   radacctid: number
@@ -24,6 +25,7 @@ interface OnlineSession {
   price?: number
   voucher_status?: string
   is_stale_session?: boolean
+  is_walled_garden?: boolean
   plan_name?: string
   package_type?: string
   reseller_username?: string
@@ -213,19 +215,12 @@ export function OnlineUsersModal({ open, onClose }: { open: boolean; onClose: ()
                     key={s.radacctid}
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    className={s.is_stale_session ? 'bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-50 dark:hover:bg-amber-950/50' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/50'}
+                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50"
                   >
                     <td className="font-semibold text-slate-800 dark:text-slate-100">
                       <div className="flex items-center gap-1.5">
                         <span>{s.voucher_code || s.username}</span>
-                        {s.is_stale_session && (
-                          <span
-                            className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-200"
-                            title={`Account status is '${s.voucher_status || 'inactive'}' — this session should not still be online.`}
-                          >
-                            Stale
-                          </span>
-                        )}
+                        <SessionStatusBadge s={s} />
                       </div>
                       {s.customer_username && (
                         <div className="text-[10px] text-slate-400 font-mono">User: {s.customer_username}</div>

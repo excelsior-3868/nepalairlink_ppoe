@@ -92,7 +92,7 @@ class NetworkDashboardMetrics
     /** Resellers ranked by subscribers owned — size of base and live activity, no money. */
     private function topResellers($monthStart): array
     {
-        $online = OnlineSession::scopeLive(DB::table('radacct'))
+        $online = OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers as oc', 'oc.username', '=', 'radacct.username')
             ->whereNotNull('oc.reseller_id')
             ->groupBy('oc.reseller_id')
@@ -140,7 +140,7 @@ class NetworkDashboardMetrics
 
     private function onlineNow(callable $scopeCustomers): int
     {
-        $q = OnlineSession::scopeLive(DB::table('radacct'))
+        $q = OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers', 'pppoe_customers.username', '=', 'radacct.username');
 
         return (int) $scopeCustomers($q)->distinct()->count('radacct.username');
@@ -215,7 +215,7 @@ class NetworkDashboardMetrics
     /** Live sessions per NAS, to show load imbalance across BRAS/routers. */
     private function sessionsByNas(callable $scopeCustomers): array
     {
-        $q = OnlineSession::scopeLive(DB::table('radacct'))
+        $q = OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers', 'pppoe_customers.username', '=', 'radacct.username')
             ->leftJoin('nas_devices', 'nas_devices.nasname', '=', 'radacct.nasipaddress');
 

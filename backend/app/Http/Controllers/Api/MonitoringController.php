@@ -340,7 +340,7 @@ class MonitoringController extends Controller
             $radiusOnline = false;
         }
 
-        $activeSessions = OnlineSession::scopeLive(DB::table('radacct'))->distinct()->count('username');
+        $activeSessions = OnlineSession::scopeOnline(DB::table('radacct'))->distinct()->count('username');
         $credentials = DB::table('radcheck')->count();
 
         // 24h auth counts
@@ -647,12 +647,12 @@ class MonitoringController extends Controller
             else $neverCount++;
         }
 
-        $hotspotCount = OnlineSession::scopeLive(DB::table('radacct'))
+        $hotspotCount = OnlineSession::scopeOnline(DB::table('radacct'))
             ->leftJoin('pppoe_customers as pc', 'pc.username', '=', 'radacct.username')
             ->whereNull('pc.id')
             ->count();
 
-        $pppoeCount = OnlineSession::scopeLive(DB::table('radacct'))
+        $pppoeCount = OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers as pc', 'pc.username', '=', 'radacct.username')
             ->count();
 

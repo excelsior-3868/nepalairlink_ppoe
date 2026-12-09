@@ -17,6 +17,28 @@ class RadiusController extends Controller
         private \App\Services\Radius\CoaService $coa,
     ) {}
 
+    /** 1 when the session is in the walled garden (see OnlineSession::walledGardenSql()). */
+    private function walledGardenSql(): string
+    {
+        return 'CASE WHEN '.OnlineSession::walledGardenSql().' THEN 1 ELSE 0 END';
+    }
+
+    /**
+     * 1 when the owning account is not 'active' and the session is not a
+     * walled-garden one: either the suspend/expire -> radcheck-delete -> CoA
+     * pipeline hasn't caught up yet, or its disconnect failed/was skipped.
+     * NULL status (no matching account row) is left unflagged.
+     */
+    private function staleSql(): string
+    {
+        $status = 'CASE WHEN pc.id IS NOT NULL THEN pc.status ELSE vouchers.status END';
+
+        return "CASE WHEN ({$status}) IS NULL THEN 0
+                WHEN ({$status}) = 'active' THEN 0
+                WHEN ({$this->walledGardenSql()}) = 1 THEN 0
+                ELSE 1 END";
+    }
+
     /**
      * Role-scoped, searched live-session query shared by both onlineUsers() modes.
      *
@@ -24,8 +46,11 @@ class RadiusController extends Controller
      * subquery re-reads a username's whole radacct history for EVERY live row,
      * which is invisible at a few hundred sessions and the dominant cost at
      * ten thousand. The paginated mode computes it for the visible page only.
+     *
+     * $walled: false = online sessions only (walled garden excluded), true =
+     * walled-garden sessions only, null = both.
      */
-    private function onlineSessionsQuery(Request $request, bool $deferLifetime): \Illuminate\Database\Query\Builder
+    private function onlineSessionsQuery(Request $request, bool $deferLifetime, ?bool $walled = false): \Illuminate\Database\Query\Builder
     {
         $user = $request->user();
 
@@ -44,7 +69,12 @@ class RadiusController extends Controller
         // PppoeCustomerService/VoucherService guarantee it), so the two LEFT
         // JOINs are mutually exclusive and every COALESCE below picks whichever
         // side matched. connection_type tells the UI which badge to show.
-        $query = OnlineSession::scopeLive(DB::table('radacct'))
+        $base = match ($walled) {
+            false => OnlineSession::scopeOnline(DB::table('radacct')),
+            true => OnlineSession::scopeWalledGarden(DB::table('radacct')),
+            null => OnlineSession::scopeLive(DB::table('radacct')),
+        };
+        $query = $base
             ->leftJoin('vouchers', 'vouchers.username', '=', 'radacct.username')
             ->leftJoin('internet_plans as p', 'p.id', '=', 'vouchers.plan_id')
             ->leftJoin('users as reseller', 'reseller.id', '=', 'vouchers.reseller_id')
@@ -78,18 +108,11 @@ class RadiusController extends Controller
                 DB::raw('CASE WHEN pc.id IS NOT NULL THEN pc.full_name ELSE vouchers.customer_username END as customer_username'),
                 DB::raw('CASE WHEN pc.id IS NOT NULL THEN COALESCE(pc.contract_price, pp.selling_price) ELSE vouchers.price END as price'),
                 DB::raw('CASE WHEN pc.id IS NOT NULL THEN pc.status ELSE vouchers.status END as voucher_status'),
-                // Flags a session whose owning account is not in the one status
-                // that is supposed to have live radcheck rows ('active' for both
-                // vouchers and pppoe_customers). A row here means either the
-                // suspend/expire→radcheck-delete→CoA pipeline hasn't caught up
-                // yet (cron race window) or its CoA disconnect failed/was
-                // skipped (unregistered/unreachable NAS) — see
-                // PppoeCustomerService::suspend()/SyncPppoeStatus. NULL status
-                // (no matching voucher/pppoe_customers row at all) is left
-                // unflagged rather than guessed at.
-                DB::raw("CASE WHEN (CASE WHEN pc.id IS NOT NULL THEN pc.status ELSE vouchers.status END) IS NULL THEN 0
-                    WHEN (CASE WHEN pc.id IS NOT NULL THEN pc.status ELSE vouchers.status END) = 'active' THEN 0
-                    ELSE 1 END as is_stale_session"),
+                // Walled-garden sessions (expired PPPoE accounts let in on the
+                // restricted profile to see the payment page) are intended, so
+                // they are reported separately and not as stale.
+                DB::raw($this->walledGardenSql().' as is_walled_garden'),
+                DB::raw($this->staleSql().' as is_stale_session'),
                 DB::raw('COALESCE(radacct.acctstarttime, CASE WHEN pc.id IS NOT NULL THEN pc.activated_at ELSE vouchers.activated_at END) as start_time'),
                 DB::raw('CASE WHEN pc.id IS NOT NULL THEN pc.expires_at ELSE vouchers.expires_at END as expires_at'),
                 DB::raw('COALESCE(p.name, pp.name) as plan_name'),
@@ -192,6 +215,7 @@ class RadiusController extends Controller
             $s->output_bytes = (int) ($s->output_bytes ?? 0);
             $s->total_bytes = (int) ($s->total_bytes ?? 0);
             $s->is_stale_session = (bool) ($s->is_stale_session ?? false);
+            $s->is_walled_garden = (bool) ($s->is_walled_garden ?? false);
             // nas_devices only holds routers an admin registered in the app;
             // hand-maintained client{} stanzas name the rest.
             $s->nas_name = $s->nas_name ?: $resolveNasName($s->nas_ip ?? null);
@@ -218,9 +242,13 @@ class RadiusController extends Controller
         $perPage = max(1, min(100, (int) $request->query('per_page', 25)));
         $nasExpr = 'COALESCE(radacct.nasipaddress, CASE WHEN pc.id IS NOT NULL THEN pc.nas_ip ELSE vouchers.nas_ip END)';
 
-        $scoped = $this->onlineSessionsQuery($request, true);
+        // Summary and facets need both online and walled-garden sessions; the
+        // list itself shows one or the other (`walled=1` for the walled garden).
+        $walledMode = $request->boolean('walled');
+        $scoped = $this->onlineSessionsQuery($request, true, null);
 
         $filtered = clone $scoped;
+        $filtered->whereRaw(($walledMode ? '' : 'NOT ').OnlineSession::walledGardenSql());
         $type = $request->query('type');
         if ($type === 'pppoe') {
             $filtered->whereNotNull('pc.id');
@@ -267,6 +295,7 @@ class RadiusController extends Controller
             );
             unset($s->voucher_daily_used_bytes);
             $s->is_stale_session = (bool) ($s->is_stale_session ?? false);
+            $s->is_walled_garden = (bool) ($s->is_walled_garden ?? false);
             $s->nas_name = $s->nas_name ?: $resolveNasName($s->nas_ip ?? null);
 
             return $s;
@@ -277,11 +306,12 @@ class RadiusController extends Controller
             $user?->id,
             $user?->role,
             trim((string) $request->query('search', '')),
+            $walledMode,
         ]));
         $overview = \Illuminate\Support\Facades\Cache::remember(
             $cacheKey,
             now()->addSeconds(30),
-            fn () => $this->onlineOverview($scoped, $nasExpr, $resolveNasName)
+            fn () => $this->onlineOverview($scoped, $nasExpr, $resolveNasName, $walledMode)
         );
 
         return $this->ok([
@@ -305,19 +335,25 @@ class RadiusController extends Controller
      * Selects a handful of narrow columns (no joins' worth of payload) so even
      * ten thousand rows is a small read.
      */
-    private function onlineOverview(\Illuminate\Database\Query\Builder $scoped, string $nasExpr, callable $resolveNasName): array
+    private function onlineOverview(\Illuminate\Database\Query\Builder $scoped, string $nasExpr, callable $resolveNasName, bool $walledMode = false): array
     {
-        $rows = (clone $scoped)->cloneWithout(['columns'])->select(
+        $all = (clone $scoped)->cloneWithout(['columns'])->select(
             'radacct.username',
             DB::raw('CASE WHEN pc.id IS NOT NULL THEN 1 ELSE 0 END as is_pppoe'),
             DB::raw("{$nasExpr} as nas_ip"),
-            DB::raw("CASE WHEN (CASE WHEN pc.id IS NOT NULL THEN pc.status ELSE vouchers.status END) IS NULL THEN 0
-                WHEN (CASE WHEN pc.id IS NOT NULL THEN pc.status ELSE vouchers.status END) = 'active' THEN 0
-                ELSE 1 END as is_stale"),
+            DB::raw($this->walledGardenSql().' as is_walled_garden'),
+            DB::raw($this->staleSql().' as is_stale'),
             'olt_dev.name as olt_name',
             DB::raw('COALESCE(radacct.acctinputoctets, 0) + COALESCE(radacct.acctoutputoctets, 0) as session_bytes'),
             DB::raw('COALESCE(vouchers.daily_used_bytes, 0) as daily_bytes'),
         )->get();
+
+        // Totals and volumes cover online sessions only: walled-garden sessions
+        // are connected but have no internet access, so they get their own count.
+        // The NAS/OLT dropdowns follow whichever list is on screen.
+        $rows = $all->where('is_walled_garden', 0)->values();
+        $walledRows = $all->where('is_walled_garden', 1)->values();
+        $facetRows = $walledMode ? $walledRows : $rows;
 
         $lifetime = [];
         foreach ($rows->pluck('username')->unique()->chunk(1000) as $chunk) {
@@ -344,7 +380,8 @@ class RadiusController extends Controller
             // Same GREATEST() the row-level total_bytes uses.
             $bytes = max($lifetime[$r->username] ?? 0, (int) $r->session_bytes, (int) $r->daily_bytes);
             $r->is_pppoe ? $pppoeBytes += $bytes : $hotspotBytes += $bytes;
-
+        }
+        foreach ($facetRows as $r) {
             if ($r->nas_ip) {
                 $nas[$r->nas_ip] = ($nas[$r->nas_ip] ?? 0) + 1;
             }
@@ -377,8 +414,9 @@ class RadiusController extends Controller
                 'hotspot' => $rows->where('is_pppoe', 0)->count(),
                 'pppoe' => $rows->where('is_pppoe', 1)->count(),
                 'stale' => $rows->where('is_stale', 1)->count(),
-                'unique_nas' => count($nas),
-                'unique_olt' => count($olts),
+                'walled_garden' => $walledRows->count(),
+                'unique_nas' => $rows->pluck('nas_ip')->filter()->unique()->count(),
+                'unique_olt' => $rows->map(fn ($r) => is_string($r->olt_name) ? trim($r->olt_name) : '')->filter()->unique()->count(),
                 'volume_bytes' => $hotspotBytes + $pppoeBytes,
                 'hotspot_volume_bytes' => $hotspotBytes,
                 'pppoe_volume_bytes' => $pppoeBytes,
@@ -826,7 +864,7 @@ class RadiusController extends Controller
         $credentialsCount = DB::table('radcheck')->count();
         // Same liveness rule as the online-users list, so the status badge and
         // the list it links to can never disagree.
-        $activeSessionsCount = OnlineSession::scopeLive(DB::table('radacct'))->distinct()->count('username');
+        $activeSessionsCount = OnlineSession::scopeOnline(DB::table('radacct'))->distinct()->count('username');
 
         // FreeRADIUS runs on the Docker host (systemd), not as a compose
         // service, since 2026-07-25 — reach it via the host-gateway alias.

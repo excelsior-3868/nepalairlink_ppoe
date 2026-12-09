@@ -138,4 +138,59 @@ class OnlineUsersPaginationTest extends TestCase
         $this->assertArrayNotHasKey('pagination', $data);
         $this->assertSame(3300, $data['sessions'][0]['total_bytes']);
     }
+
+    /** Mark a seeded customer as expired and in the walled garden (restricted radreply). */
+    private function putInWalledGarden(string $username): void
+    {
+        PppoeCustomer::where('username', $username)->update(['status' => 'expired']);
+        DB::table('radreply')->insert([
+            'username' => $username, 'attribute' => 'Mikrotik-Group', 'op' => ':=',
+            'value' => config('services.pppoe.restricted_profile', 'PPPOE-EXPIRED-PROFILE'),
+        ]);
+    }
+
+    public function test_walled_garden_sessions_are_listed_apart_from_online(): void
+    {
+        $this->seedSessions(6);
+        $this->putInWalledGarden('NTTEST0001');
+        $this->putInWalledGarden('NTTEST0002');
+        $admin = \App\Models\User::where('username', 'admin_user')->first();
+
+        $online = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/radius/online-users?per_page=50')->assertOk()->json('data');
+        $this->assertSame(4, $online['pagination']['total']);
+        $this->assertSame(4, $online['summary']['total']);
+        $this->assertSame(4, $online['summary']['pppoe']);
+        $this->assertSame(2, $online['summary']['walled_garden']);
+        // Walled-garden sessions are expected, so they are not stale.
+        $this->assertSame(0, $online['summary']['stale']);
+        $this->assertNotContains('NTTEST0001', array_column($online['sessions'], 'username'));
+
+        $walled = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/radius/online-users?per_page=50&walled=1')->assertOk()->json('data');
+        $this->assertSame(2, $walled['pagination']['total']);
+        $this->assertEqualsCanonicalizing(['NTTEST0001', 'NTTEST0002'], array_column($walled['sessions'], 'username'));
+        foreach ($walled['sessions'] as $s) {
+            $this->assertTrue($s['is_walled_garden']);
+            $this->assertFalse($s['is_stale_session']);
+        }
+
+        // The unpaginated list (header badge, modal) counts online sessions only.
+        $full = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/radius/online-users')->assertOk()->json('data');
+        $this->assertSame(4, $full['count']);
+    }
+
+    public function test_inactive_account_outside_the_walled_garden_is_still_stale(): void
+    {
+        $this->seedSessions(3);
+        PppoeCustomer::where('username', 'NTTEST0003')->update(['status' => 'suspended']);
+        $admin = \App\Models\User::where('username', 'admin_user')->first();
+
+        $data = $this->actingAs($admin, 'sanctum')
+            ->getJson('/api/radius/online-users?per_page=50')->assertOk()->json('data');
+        $this->assertSame(3, $data['summary']['total']);
+        $this->assertSame(1, $data['summary']['stale']);
+        $this->assertSame(0, $data['summary']['walled_garden']);
+    }
 }

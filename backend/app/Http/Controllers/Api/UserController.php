@@ -356,7 +356,7 @@ class UserController extends Controller
         }
 
         // 3. Online sessions per reseller from radacct
-        $onlineQuery = OnlineSession::scopeLive(DB::table('radacct'))
+        $onlineQuery = OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers as pc', 'pc.username', '=', 'radacct.username')
             ->where(function ($q) use ($resellerIds) {
                 $q->whereIn('pc.reseller_id', $resellerIds)
@@ -521,7 +521,7 @@ class UserController extends Controller
             ->count();
 
         // Online sessions count
-        $onlineCount = (int) OnlineSession::scopeLive(DB::table('radacct'))
+        $onlineCount = (int) OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers as pc', 'pc.username', '=', 'radacct.username')
             ->where(fn ($q) => $q->where('pc.reseller_id', $resellerId)->orWhere('pc.owner_id', $resellerId))
             ->distinct()

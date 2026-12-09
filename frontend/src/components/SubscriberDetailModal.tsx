@@ -279,7 +279,11 @@ export default function SubscriberDetailModal({
             <div className="space-y-4">
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
-                  { label: 'Connection', value: c.is_online ? 'Online' : 'Offline', tone: c.is_online ? 'text-emerald-600' : 'text-slate-500' },
+                  {
+                    label: 'Connection',
+                    value: c.is_online ? 'Online' : c.is_walled_garden ? 'Walled garden' : 'Offline',
+                    tone: c.is_online ? 'text-emerald-600' : c.is_walled_garden ? 'text-sky-600' : 'text-slate-500',
+                  },
                   { label: 'Total Sessions', value: num(lifetime?.session_count || 0), tone: 'text-indigo-600' },
                   { label: 'Lifetime Data', value: formatBytes((lifetime?.input_bytes || 0) + (lifetime?.output_bytes || 0)), tone: 'text-purple-600' },
                   { label: 'Total Paid (recharges)', value: rs(totalPaid), tone: 'text-emerald-600' },

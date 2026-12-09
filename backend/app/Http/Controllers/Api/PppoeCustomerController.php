@@ -108,6 +108,7 @@ class PppoeCustomerController extends Controller
         if (!empty($usernames)) {
             $liveSessions = OnlineSession::scopeLive(DB::table('radacct'))
                 ->select('username', 'framedipaddress', 'callingstationid', 'nasipaddress', 'acctstarttime')
+                ->selectRaw('('.OnlineSession::walledGardenSql().') as is_walled_garden')
                 ->whereIn('username', $usernames)
                 ->get()
                 ->keyBy('username')
@@ -134,7 +135,10 @@ class PppoeCustomerController extends Controller
             $live = $liveSessions[$c->username] ?? null;
             $usage = $usageStats[$c->username] ?? null;
 
-            $c->is_online = $live !== null;
+            // A walled-garden session is connected but has no internet access,
+            // so it is reported apart from "online".
+            $c->is_walled_garden = $live !== null && (bool) $live->is_walled_garden;
+            $c->is_online = $live !== null && ! $c->is_walled_garden;
             $c->current_ip = $live?->framedipaddress ?? $c->nas_ip;
             $c->current_mac = $live?->callingstationid ?? $c->mac_address;
             $c->session_start = $live?->acctstarttime;
@@ -191,7 +195,7 @@ class PppoeCustomerController extends Controller
             'expired_suspended' => $query->whereIn('status', ['expired', 'suspended']),
             'online' => $query->whereIn(
                 'username',
-                OnlineSession::scopeLive(DB::table('radacct'))->select('username')
+                OnlineSession::scopeOnline(DB::table('radacct'))->select('username')
             ),
             // Same windows and renewal definition as NetworkDashboardMetrics, so the
             // dashboard tiles land on a list of exactly the customers they counted.
@@ -251,9 +255,11 @@ class PppoeCustomerController extends Controller
 
         $live = OnlineSession::scopeLive(DB::table('radacct'))
             ->where('username', $customer->username)
+            ->selectRaw('radacct.*, ('.OnlineSession::walledGardenSql().') as is_walled_garden')
             ->first();
 
-        $customer->is_online = $live !== null;
+        $customer->is_walled_garden = $live !== null && (bool) $live->is_walled_garden;
+        $customer->is_online = $live !== null && ! $customer->is_walled_garden;
         $customer->current_session = $live;
 
         // The ONT this customer's serial maps to, so the details view can offer "Restart CPE".
@@ -773,7 +779,7 @@ class PppoeCustomerController extends Controller
         }
 
         $actor = $request->user();
-        $query = OnlineSession::scopeLive(DB::table('radacct'))
+        $query = OnlineSession::scopeOnline(DB::table('radacct'))
             ->join('pppoe_customers', 'pppoe_customers.username', '=', 'radacct.username')
             ->leftJoin('internet_plans', 'internet_plans.id', '=', 'pppoe_customers.plan_id')
             ->select(

@@ -9,6 +9,7 @@ import { formatBytes, gb, num, date, datet } from '../lib/format'
 import { GlassCard, PageTitle, Spinner, EmptyState, StatCard, Pagination, CustomSelect, ConfirmModal } from '../components/ui'
 import { LiveUsageGraphModal } from '../components/LiveUsageGraphModal'
 import SubscriberDetailModal from '../components/SubscriberDetailModal'
+import { SessionStatusBadge } from '../components/SessionStatusBadge'
 
 interface OnlineSession {
   radacctid: number
@@ -38,6 +39,7 @@ interface OnlineSession {
   price?: number
   voucher_status?: string
   is_stale_session?: boolean
+  is_walled_garden?: boolean
   plan_name?: string
   package_type?: string
   reseller_username?: string
@@ -51,6 +53,7 @@ interface OnlineSummary {
   hotspot: number
   pppoe: number
   stale: number
+  walled_garden?: number
   unique_nas: number
   unique_olt?: number
   volume_bytes: number
@@ -82,7 +85,7 @@ export default function OnlineUsers() {
   const [loading, setLoading] = useState(true)
   const [detailCustomerId, setDetailCustomerId] = useState<number | null>(null)
   const [search, setSearch] = useState('')
-  const [typeFilter, setTypeFilter] = useState<'all' | 'hotspot' | 'pppoe'>('all')
+  const [typeFilter, setTypeFilter] = useState<'all' | 'hotspot' | 'pppoe' | 'walled'>('all')
   const [nasFilter, setNasFilter] = useState('all')
   const [oltFilter, setOltFilter] = useState('all')
   const [disconnecting, setDisconnecting] = useState<string | null>(null)
@@ -137,13 +140,17 @@ export default function OnlineUsers() {
     try {
       // Paging, type/NAS/OLT filtering and the summary all happen on the
       // server; the browser only ever holds the visible page.
-      const serverType = pppoeOnly ? 'pppoe' : isSeller || typeFilter === 'all' ? undefined : typeFilter
+      // 'walled' lists walled-garden sessions (expired accounts limited to the
+      // payment page); every other tab lists online sessions only.
+      const walled = !isSeller && typeFilter === 'walled'
+      const serverType = pppoeOnly ? 'pppoe' : isSeller || typeFilter === 'all' || walled ? undefined : typeFilter
       const res = await api.get('/radius/online-users', {
         params: {
           search: search || undefined,
           page,
           per_page: perPage,
           type: serverType,
+          walled: walled ? 1 : undefined,
           nas: nasFilter === 'all' ? undefined : nasFilter,
           olt: oltFilter === 'all' ? undefined : oltFilter,
         },
@@ -260,18 +267,20 @@ export default function OnlineUsers() {
   const uniqueOlts = summary.unique_olt ?? facets.olt.length
   const totalOlts = oltList.length > 0 ? oltList.length : uniqueOlts
 
-  // Sessions whose owning account isn't 'active' shouldn't exist — either the
-  // suspend/expire→disconnect pipeline hasn't caught up yet, or its CoA kick
-  // failed/was skipped (unregistered NAS). Surface them so an operator can
-  // manually disconnect rather than assuming "online" means "entitled".
+  // Sessions whose owning account isn't 'active' and that aren't in the walled
+  // garden shouldn't exist: either the suspend/expire→disconnect pipeline hasn't
+  // caught up yet, or its CoA kick failed/was skipped (unregistered NAS).
+  // Walled-garden sessions are expected and are not counted here.
   const staleCount = summary.stale
 
-  const typeTabs: { key: 'all' | 'hotspot' | 'pppoe'; label: string; count: number }[] = pppoeOnly
-    ? []
+  const walledTab = { key: 'walled' as const, label: 'Walled garden', count: summary.walled_garden ?? 0 }
+  const typeTabs: { key: 'all' | 'hotspot' | 'pppoe' | 'walled'; label: string; count: number }[] = pppoeOnly
+    ? [{ key: 'all', label: 'Online', count: summary.total }, walledTab]
     : [
         { key: 'all', label: 'All', count: summary.total },
         { key: 'hotspot', label: 'Hotspot', count: hotspotCount },
         { key: 'pppoe', label: 'PPPoE', count: pppoeCount },
+        walledTab,
       ]
 
   return (
@@ -364,11 +373,11 @@ export default function OnlineUsers() {
       )}
 
       {staleCount > 0 && (
-        <div className="p-3 text-xs font-medium rounded-2xl border flex items-start gap-2 bg-amber-50 border-amber-200 text-amber-800">
+        <div className="p-3 text-xs font-medium rounded-2xl border flex items-start gap-2 bg-rose-50 border-rose-200 text-rose-700 dark:bg-rose-950/30 dark:border-rose-900 dark:text-rose-300">
           <ShieldAlert size={15} className="shrink-0 mt-px" />
           <span>
-            {staleCount} session{staleCount > 1 ? 's are' : ' is'} online for an account that is not active (suspended, expired, or otherwise not
-            entitled). Look for the <span className="font-bold">Stale</span> badge below and disconnect manually if the router hasn't dropped it yet.
+            {staleCount} session{staleCount > 1 ? 's are' : ' is'} still online with normal access for an account that is not active.
+            Look for the red status badge below and disconnect it if the router hasn't dropped it yet.
           </span>
         </div>
       )}
@@ -500,14 +509,12 @@ export default function OnlineUsers() {
                     animate={{ opacity: 1 }}
                     onClick={() => { if (s.pppoe_customer_id) setDetailCustomerId(s.pppoe_customer_id) }}
                     title={s.pppoe_customer_id ? 'Click to view subscriber details' : undefined}
-                    className={`${s.is_stale_session ? 'bg-amber-50/60 hover:bg-amber-50' : 'hover:bg-slate-50/70'} ${s.pppoe_customer_id ? 'cursor-pointer' : ''}`}
+                    className={`hover:bg-slate-50/70 ${s.pppoe_customer_id ? 'cursor-pointer' : ''}`}
                   >
                     <td className="font-semibold text-slate-800">
                       <div className="flex items-center gap-1.5">
-                        {s.is_stale_session ? (
-                          <span title={`Account status is '${s.voucher_status || 'inactive'}' — this session should not still be online.`}>
-                            <ShieldAlert size={12} className="text-amber-600 shrink-0" />
-                          </span>
+                        {s.is_walled_garden || s.is_stale_session ? (
+                          <span className={`inline-flex rounded-full h-2 w-2 shrink-0 ${s.is_walled_garden ? 'bg-sky-500' : 'bg-rose-500'}`} />
                         ) : (
                           <span className="relative flex h-2 w-2">
                             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -515,14 +522,7 @@ export default function OnlineUsers() {
                           </span>
                         )}
                         <span>{s.voucher_code || s.username}</span>
-                        {s.is_stale_session && (
-                          <span
-                            className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-800 border border-amber-200"
-                            title={`Account status: ${s.voucher_status || 'inactive'}`}
-                          >
-                            Stale
-                          </span>
-                        )}
+                        <SessionStatusBadge s={s} />
                       </div>
                       {s.customer_username && (
                         <div className="text-xs text-slate-400 font-mono">User: {s.customer_username}</div>
@@ -692,6 +692,8 @@ export default function OnlineUsers() {
                 ? `No online sessions connected via ${oltOptions.find((o) => o.value === oltFilter)?.label || oltFilter} right now.`
                 : nasFilter !== 'all'
                 ? `No online sessions connected via ${nasOptions.find((o) => o.value === nasFilter)?.label || nasFilter} right now.`
+                : typeFilter === 'walled'
+                ? 'No expired customers are connected to the walled garden right now.'
                 : typeFilter === 'all'
                 ? 'No active online customers connected at the moment.'
                 : `No ${typeFilter === 'pppoe' ? 'PPPoE' : 'hotspot'} sessions are online right now.`}

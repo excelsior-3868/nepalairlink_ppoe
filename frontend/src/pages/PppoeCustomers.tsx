@@ -5,7 +5,7 @@ import {
   Users2, Plus, Zap, Pencil, Trash2, PauseCircle, PlayCircle, Unplug,
   Eye, Search, RotateCcw, Download, Router, Shield, Clock,
   AlertTriangle, CheckCircle, Activity, CheckCircle2, XCircle, Loader2,
-  ArrowLeftRight, UserPlus, RefreshCw, ChevronDown
+  ArrowLeftRight, UserPlus, RefreshCw, ChevronDown, Lock
 } from 'lucide-react'
 import { api, apiError } from '../lib/api'
 import { useQuery, invalidateCache } from '../lib/cache'
@@ -949,6 +949,14 @@ export default function PppoeCustomers() {
                                   </span>
                                   Online
                                 </span>
+                              ) : c.is_walled_garden ? (
+                                <span
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-800/80"
+                                  title="Expired account connected to the walled garden: it can reach only the payment page until renewed."
+                                >
+                                  <Lock size={10} className="shrink-0" />
+                                  Walled garden
+                                </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 border border-slate-200/70 dark:border-slate-700/70">
                                   <span className="h-1.5 w-1.5 rounded-full bg-slate-400 dark:bg-slate-500" />
@@ -964,7 +972,7 @@ export default function PppoeCustomers() {
                                 <div className="text-[10px] text-slate-400 font-mono">—</div>
                               )}
 
-                              {c.is_online ? (
+                              {c.is_online || c.is_walled_garden ? (
                                 c.session_start && (
                                   <span className="text-[10px] text-slate-400 font-mono">
                                     Since {date(c.session_start)}

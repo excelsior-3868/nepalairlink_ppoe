@@ -3,6 +3,7 @@
 namespace App\Services\Radius;
 
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
 
 /**
  * One definition of "this radacct session is still live".
@@ -159,5 +160,38 @@ class OnlineSession
                            OR (COALESCE(dup.acctupdatetime, dup.acctstarttime) = COALESCE({$table}.acctupdatetime, {$table}.acctstarttime)
                                AND dup.radacctid > {$table}.radacctid)))"
             );
+    }
+
+    /**
+     * SQL condition, true when {$table}.username is in the walled garden: an
+     * expired PPPoE account admitted on the restricted profile so it can reach
+     * only the payment page. PppoeRadiusService writes that Mikrotik-Group
+     * radreply for restricted accounts only, and removes it on renewal.
+     */
+    public static function walledGardenSql(string $table = 'radacct'): string
+    {
+        $profile = DB::getPdo()->quote((string) config('services.pppoe.restricted_profile', 'PPPOE-EXPIRED-PROFILE'));
+
+        return "EXISTS (SELECT 1 FROM radreply wg
+                WHERE wg.username = {$table}.username
+                  AND wg.attribute = 'Mikrotik-Group'
+                  AND wg.value = {$profile})";
+    }
+
+    /**
+     * Live sessions that count as "online": scopeLive() minus walled-garden
+     * sessions, which are connected but have no internet access. Use this for
+     * every online count, list and indicator. Keep scopeLive() for plumbing
+     * that must see every connected session (CoA, the portal, clean-up).
+     */
+    public static function scopeOnline(Builder $query, string $table = 'radacct'): Builder
+    {
+        return self::scopeLive($query, $table)->whereRaw('NOT '.self::walledGardenSql($table));
+    }
+
+    /** Live sessions that are in the walled garden (see walledGardenSql()). */
+    public static function scopeWalledGarden(Builder $query, string $table = 'radacct'): Builder
+    {
+        return self::scopeLive($query, $table)->whereRaw(self::walledGardenSql($table));
     }
 }
