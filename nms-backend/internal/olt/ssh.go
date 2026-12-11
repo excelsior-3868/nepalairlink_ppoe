@@ -37,7 +37,10 @@ var (
 	moreRe     = regexp.MustCompile(`-{2,}\s*More\s*\(.*?\)\s*-{2,}`)
 	crPromptRe = regexp.MustCompile(`\{\s*<cr>[^\n]*\}\s*:\s*$`)
 	moreTailRe = regexp.MustCompile(`-{2,}\s*More\s*\(.*?\)\s*-{2,}\s*$`)
-	yesNoRe    = regexp.MustCompile(`\(y/n\)[^\n]*:?\s*$`)
+	// Huawei asks "(y/n)[n]:"; other CLIs use "[y/n]", "[Y/N]" or "(yes/no)". Matching all of them means an
+	// unapproved prompt is always answered "n" instead of hanging until the timeout.
+	yesNoRe   = regexp.MustCompile(`(?i)[(\[]\s*y(?:es)?\s*/\s*n(?:o)?\s*[)\]][^\n]*:?\s*$`)
+	yesWordRe = regexp.MustCompile(`(?i)[(\[]\s*yes\s*/`)
 )
 
 // CLIError is a failure reported by the OLT's CLI (as opposed to a transport/timeout problem).
@@ -277,7 +280,11 @@ func (e *SSHExec) collect(ctx context.Context, cmdText string, confirm bool) (st
 				e.send("n\r\n")
 				return acc.String(), ErrNeedsConfirmation
 			}
-			if err := e.send("y\r\n"); err != nil {
+			answer := "y"
+			if yesWordRe.MatchString(cur) {
+				answer = "yes"
+			}
+			if err := e.send(answer + "\r\n"); err != nil {
 				return "", err
 			}
 			continue

@@ -38,7 +38,7 @@ func checkOntReset(cmd string) error {
 }
 
 // RebootONT restarts one ONT. The session is already in config mode (hsgq.Dialer), so only the reset line is sent.
-// This is the only write the HSGQ driver performs; sync sessions stay behind readOnlyExec.
+// Besides RebootOLT this is the only write the HSGQ driver performs; sync sessions stay behind readOnlyExec.
 func (s *Service) RebootONT(ctx context.Context, oltID int64, pon, ontID int) error {
 	line, err := OntReset(pon, ontID)
 	if err != nil {
@@ -58,6 +58,28 @@ func (s *Service) RebootONT(ctx context.Context, oltID int64, pon, ontID int) er
 	}
 	if msg := olt.OutputError(out); msg != "" {
 		return fmt.Errorf("%s: %s", line, msg)
+	}
+	return nil
+}
+
+// RebootOLT restarts the whole HSGQ OLT with `reboot` (config mode, where hsgq.Dialer leaves the session). The NMS
+// never changes HSGQ configuration (only ONT resets), so there is no unsaved NMS work to save first.
+func (s *Service) RebootOLT(ctx context.Context, oltID int64) error {
+	cmd, err := olt.VendorRebootCmd("reboot")
+	if err != nil {
+		return err
+	}
+	ex, err := s.dialer.Dial(ctx, oltID)
+	if err != nil {
+		return fmt.Errorf("cannot connect to OLT: %w", err)
+	}
+	defer ex.Close()
+	out, err := ex.Run(ctx, cmd)
+	if err = olt.RebootOutcome(err); err != nil {
+		return fmt.Errorf("reboot: %w", err)
+	}
+	if msg := olt.OutputError(out); msg != "" {
+		return fmt.Errorf("reboot: %s", msg)
 	}
 	return nil
 }

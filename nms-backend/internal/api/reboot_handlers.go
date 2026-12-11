@@ -37,6 +37,13 @@ func (c *cooldown) Allow(key int64, now time.Time) (bool, time.Duration) {
 	return true, 0
 }
 
+// Forget drops a recorded attempt, so an action that failed can be retried at once.
+func (c *cooldown) Forget(key int64) {
+	c.mu.Lock()
+	delete(c.last, key)
+	c.mu.Unlock()
+}
+
 // ontOwnedBy mirrors listONTs: an ONT belongs to a reseller when ont_inventory.reseller_id is theirs, or when it is
 // unassigned and the PPPoE customer holding that serial is theirs. Admins own everything; other roles own nothing.
 func ontOwnedBy(u principal, ontReseller, customerReseller sql.NullInt64) bool {

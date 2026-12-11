@@ -31,13 +31,14 @@ import (
 )
 
 type Server struct {
-	db       *sql.DB
-	cfg      *config.Config
-	engine   *alerts.Engine
-	olts     *olt.Service
-	hsgq     *hsgq.Service
-	box      *secretbox.Box
-	rebootCD *cooldown
+	db          *sql.DB
+	cfg         *config.Config
+	engine      *alerts.Engine
+	olts        *olt.Service
+	hsgq        *hsgq.Service
+	box         *secretbox.Box
+	rebootCD    *cooldown
+	oltRebootCD *cooldown
 }
 
 // SetHSGQ routes OLTs whose Hardware Vendor is HSGQ to their own driver instead of the Huawei one.
@@ -47,7 +48,7 @@ func (s *Server) SetHSGQ(h *hsgq.Service) { s.hsgq = h }
 func (s *Server) SetSecretBox(b *secretbox.Box) { s.box = b }
 
 func New(db *sql.DB, cfg *config.Config, e *alerts.Engine, o *olt.Service) *Server {
-	return &Server{db: db, cfg: cfg, engine: e, olts: o, rebootCD: newCooldown(rebootCooldown)}
+	return &Server{db: db, cfg: cfg, engine: e, olts: o, rebootCD: newCooldown(rebootCooldown), oltRebootCD: newCooldown(oltRebootCooldown)}
 }
 
 type ctxKey int
@@ -113,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/olts/{id}/onts", s.listONTs)
 			r.With(need("admin")).Patch("/olts/{id}/onts/{ontId}/reseller", s.updateONTReseller)
 			r.With(need("operator")).Post("/olts/{id}/onts/{ontId}/reboot", s.rebootONT)
+			r.With(need("operator")).Post("/olts/{id}/reboot", s.rebootOLT)
 			r.With(need("operator")).Get("/olts/{id}/autofind", s.autofind)
 			r.With(need("operator")).Post("/olts/{id}/sync", s.startSync)
 			r.Get("/olts/{id}/sync-runs", s.syncRuns)

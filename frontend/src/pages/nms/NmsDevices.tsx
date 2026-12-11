@@ -2,7 +2,7 @@ import { FormEvent, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
-import { Plus, PlusCircle as IcoPlusCircle, Server as IcoServer, Loader2, ArrowLeft, Edit2, Users } from 'lucide-react'
+import { Plus, PlusCircle as IcoPlusCircle, Server as IcoServer, Loader2, ArrowLeft, Edit2, Users, Power } from 'lucide-react'
 import { nmsApi, Device, errMsg } from '../../lib/nmsApi'
 import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
@@ -10,12 +10,17 @@ import { ago } from '../../lib/nmsFormat'
 import { CustomSelect } from '../../components/ui'
 import { Card, ErrorBox, Field, Loading, StatusText, Table, Td, Tr, inputCls, PageTitle, vendorOptions } from '../../components/nms/NmsUi'
 import EditDeviceModal from '../../components/nms/EditDeviceModal'
+import RestartOltModal from '../../components/nms/RestartOltModal'
 
 const roles = ['core', 'aggregation', 'access', 'olt', 'radio', 'server']
 
 export default function NmsDevices() {
   const { user, can } = useAuth()
   const canManage = can('manage_olts')
+  // Admins may restart any OLT; resellers only see (and the NMS only lets them restart) the OLTs linked to them.
+  const canRestart = user?.role === 'admin' || user?.role === 'reseller'
+  const showActions = canManage || canRestart
+  const [restarting, setRestarting] = useState<Device | null>(null)
   const nav = useNavigate()
   const qc = useQueryClient()
   const [params] = useSearchParams()
@@ -254,7 +259,7 @@ export default function NmsDevices() {
           head={
             canManage
               ? ['Operational Status', 'OLT Name', 'Management IP', 'Role', 'Linked Resellers', 'VLAN', 'Tagged GEM', 'Untagged GEM', 'Default Mode', 'Last Polled', 'Actions']
-              : ['Operational Status', 'OLT Name', 'Management IP', 'Role', 'VLAN', 'Tagged GEM', 'Untagged GEM', 'Default Mode', 'Last Polled']
+              : ['Operational Status', 'OLT Name', 'Management IP', 'Role', 'VLAN', 'Tagged GEM', 'Untagged GEM', 'Default Mode', 'Last Polled', ...(showActions ? ['Actions'] : [])]
           }
           empty={list.data?.length === 0 ? 'No OLTs Found Matching Criteria.' : undefined}
         >
@@ -310,24 +315,43 @@ export default function NmsDevices() {
                 </span>
               </Td>
               <Td className="text-slate-400 whitespace-nowrap">{ago(d.last_polled_at)}</Td>
-              {canManage && (
+              {showActions && (
                 <Td>
-                  <button
-                    type="button"
-                    className="btn-secondary py-1 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs hover:border-primary/50 text-slate-700 dark:text-slate-200"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setEditingDevice(d)
-                    }}
-                  >
-                    <Edit2 size={13} className="text-primary" /> Edit
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {canManage && (
+                      <button
+                        type="button"
+                        className="btn-secondary py-1 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs hover:border-primary/50 text-slate-700 dark:text-slate-200"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setEditingDevice(d)
+                        }}
+                      >
+                        <Edit2 size={13} className="text-primary" /> Edit
+                      </button>
+                    )}
+                    {canRestart && d.role === 'olt' && (
+                      <button
+                        type="button"
+                        title="Restart this OLT"
+                        className="btn-secondary py-1 px-2.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs hover:border-rose-500/50 text-rose-600 dark:text-rose-400"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setRestarting(d)
+                        }}
+                      >
+                        <Power size={13} /> Restart
+                      </button>
+                    )}
+                  </div>
                 </Td>
               )}
             </Tr>
           ))}
         </Table>
       )}
+
+      {restarting && <RestartOltModal olt={restarting} onClose={() => setRestarting(null)} />}
 
       {editingDevice && (
         <EditDeviceModal
