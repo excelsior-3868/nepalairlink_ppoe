@@ -8,11 +8,11 @@ import { api } from '../../lib/api'
 import { useAuth } from '../../lib/auth'
 import { ago } from '../../lib/nmsFormat'
 import { CustomSelect } from '../../components/ui'
-import { Card, ErrorBox, Field, Loading, StatusText, Table, Td, Tr, inputCls, PageTitle, vendorOptions } from '../../components/nms/NmsUi'
+import { Card, ErrorBox, Field, Loading, StatusText, Table, Td, Tr, inputCls, PageTitle, vendorOptions, DEVICE_ROLES } from '../../components/nms/NmsUi'
 import EditDeviceModal from '../../components/nms/EditDeviceModal'
 import RestartOltModal from '../../components/nms/RestartOltModal'
 
-const roles = ['core', 'aggregation', 'access', 'olt', 'radio', 'server']
+const roles = DEVICE_ROLES
 
 export default function NmsDevices() {
   const { user, can } = useAuth()

@@ -209,8 +209,33 @@ func (s *Server) createOLT(w http.ResponseWriter, r *http.Request) {
 			s.dbError(w, err)
 			return
 		}
-	} else if in.Vlan != nil || in.GemPort != nil {
-		_, _ = tx.ExecContext(r.Context(), `UPDATE devices SET vlan=COALESCE(?, vlan), gem_port=COALESCE(?, gem_port) WHERE id=?`, in.Vlan, in.GemPort, devID)
+	} else {
+		// An existing device (e.g. one added as 'access') is converted to an OLT here,
+		// in the same transaction as its login row, so a failure never leaves an OLT without one.
+		res, err := tx.ExecContext(r.Context(), `
+			UPDATE devices SET role='olt', vendor=COALESCE(NULLIF(?, ''), vendor),
+			       vlan=COALESCE(?, vlan), gem_port=COALESCE(?, gem_port) WHERE id=?`,
+			strings.TrimSpace(in.Vendor), in.Vlan, in.GemPort, devID)
+		if err != nil {
+			s.dbError(w, err)
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			var exists int
+			if err := tx.QueryRowContext(r.Context(), `SELECT 1 FROM devices WHERE id=?`, devID).Scan(&exists); err != nil {
+				fail(w, 404, "device not found")
+				return
+			}
+		}
+		var already int
+		if err := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM olts WHERE device_id=?`, devID).Scan(&already); err != nil {
+			s.dbError(w, err)
+			return
+		}
+		if already > 0 {
+			fail(w, 409, "this device is already an OLT")
+			return
+		}
 	}
 	res, err := tx.ExecContext(r.Context(), `
 		INSERT INTO olts (device_id, software_version, ssh_port, ssh_host_key, pon_ports, protocol, login_user, login_pass_enc)

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Server, X, Loader2, Users, Check } from 'lucide-react'
 import { nmsApi, Device, errMsg } from '../../lib/nmsApi'
 import { CustomSelect } from '../ui'
-import { Field, ErrorBox, inputCls, vendorOptions, canonicalVendor } from './NmsUi'
+import { Field, ErrorBox, inputCls, vendorOptions, canonicalVendor, DEVICE_ROLES, VENDORS } from './NmsUi'
 
 interface EditDeviceModalProps {
   device: Device
@@ -37,6 +37,14 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
   const [err, setErr] = useState('')
 
   const isOlt = device.role === 'olt'
+  // A non-OLT device can be converted to an OLT here; an OLT keeps its role (its ONT data hangs off it).
+  const [role, setRole] = useState(device.role || 'access')
+  const converting = !isOlt && role === 'olt'
+  const [protocol, setProtocol] = useState('telnet')
+  const [port, setPort] = useState('23')
+  const [loginUser, setLoginUser] = useState('')
+  const [loginPass, setLoginPass] = useState('')
+  const [ponPorts, setPonPorts] = useState('')
 
   const resellersQuery = useQuery({
     queryKey: ['olt-resellers', device.id],
@@ -61,6 +69,18 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
   const update = useMutation({
     mutationFn: async (payload: Record<string, unknown>) => {
       await nmsApi.patch(`/devices/${device.id}`, payload)
+      if (converting) {
+        // Sets role='olt' and stores the login in one transaction on the server.
+        await nmsApi.post('/olts', {
+          device_id: device.id,
+          vendor: vendor.trim(),
+          protocol,
+          port: Number(port),
+          username: loginUser.trim(),
+          password: loginPass,
+          pon_ports: ponPorts.trim(),
+        })
+      }
       if (isOlt) {
         await nmsApi.put(`/olts/${device.id}/resellers`, { reseller_ids: selectedResellerIds })
       }
@@ -96,6 +116,22 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
       return
     }
 
+    if (converting) {
+      if (!VENDORS.some((v) => v.toLowerCase() === vendor.trim().toLowerCase())) {
+        setErr(`Select The Hardware Vendor (${VENDORS.join(' Or ')}): It Decides Which Driver Manages This OLT.`)
+        return
+      }
+      const portNum = Number(port)
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+        setErr('Management Port Must Be Between 1 And 65535')
+        return
+      }
+      if (!loginUser.trim() || !loginPass) {
+        setErr('Enter The OLT Username And Password')
+        return
+      }
+    }
+
     const lpNum = lineProfile.trim() === '' ? null : Number(lineProfile)
     const spNum = srvProfile.trim() === '' ? null : Number(srvProfile)
     const lpuNum = lineProfileU.trim() === '' ? null : Number(lineProfileU)
@@ -108,6 +144,8 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
     }
 
     update.mutate({
+      // The role itself becomes 'olt' through POST /olts, together with the login.
+      ...(!isOlt && !converting && role !== device.role ? { role } : {}),
       name: name.trim(),
       ip: ip.trim(),
       vendor: vendor.trim(),
@@ -184,6 +222,18 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
                       />
                     </Field>
 
+                    <Field label="Device Role">
+                      {isOlt ? (
+                        <input value="OLT" className={inputCls} disabled />
+                      ) : (
+                        <CustomSelect
+                          value={role}
+                          onChange={setRole}
+                          options={DEVICE_ROLES.map((r) => ({ value: r, label: r === 'olt' ? 'OLT' : r.charAt(0).toUpperCase() + r.slice(1) }))}
+                        />
+                      )}
+                    </Field>
+
                     <Field label="Hardware Vendor">
                       <CustomSelect value={vendor} onChange={setVendor} options={vendorOptions(vendor)} placeholder="Select vendor..." />
                     </Field>
@@ -214,6 +264,46 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
                     </div>
                   </div>
                 </div>
+
+                {converting && (
+                  <div>
+                    <div className="pb-1 mb-3.5 border-b border-slate-100 dark:border-slate-800">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        OLT Connection & Login
+                      </h3>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <Field label="Management Protocol">
+                        <CustomSelect
+                          value={protocol}
+                          onChange={(v) => {
+                            setProtocol(v)
+                            setPort(v === 'telnet' ? '23' : '22')
+                          }}
+                          options={[
+                            { value: 'telnet', label: 'Telnet' },
+                            { value: 'ssh', label: 'SSH' },
+                          ]}
+                        />
+                      </Field>
+                      <Field label="Management Port">
+                        <input type="number" min="1" max="65535" value={port} onChange={(e) => setPort(e.target.value)} className={inputCls} />
+                      </Field>
+                      <Field label="PON Ports (Optional)">
+                        <input value={ponPorts} onChange={(e) => setPonPorts(e.target.value)} className={inputCls} placeholder="0/4/0,0/4/1" />
+                      </Field>
+                      <Field label="OLT Username">
+                        <input value={loginUser} onChange={(e) => setLoginUser(e.target.value)} className={inputCls} autoComplete="off" />
+                      </Field>
+                      <Field label="OLT Password">
+                        <input type="password" value={loginPass} onChange={(e) => setLoginPass(e.target.value)} className={inputCls} autoComplete="new-password" />
+                      </Field>
+                    </div>
+                    {protocol === 'telnet' && (
+                      <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">Telnet sends the login in clear text; keep it on the VPN/private network.</p>
+                    )}
+                  </div>
+                )}
 
                 {/* Section 2: Tagged Mode Profiles */}
                 <div>

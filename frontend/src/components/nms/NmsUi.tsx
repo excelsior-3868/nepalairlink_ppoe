@@ -159,6 +159,9 @@ export const Field = ({ label, children }: { label: string; children: ReactNode 
   </label>
 )
 
+/** Roles a monitored device can have. Only 'olt' gets the OLT tabs (login, autofind, inventory, ONTs). */
+export const DEVICE_ROLES = ['core', 'aggregation', 'access', 'olt', 'radio', 'server']
+
 /** Hardware vendors an OLT can be configured as; the vendor decides which driver talks to the device. */
 export const VENDORS = ['Huawei', 'HSGQ']
 
