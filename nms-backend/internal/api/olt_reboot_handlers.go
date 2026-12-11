@@ -137,3 +137,34 @@ func (s *Server) rebootOLT(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "olt.reboot", target, who+" driver:"+driver+saved)
 	writeJSON(w, 200, map[string]any{"ok": true, "message": "Restart command accepted. " + name + " will be offline for about 5 minutes while it boots."})
 }
+
+// oltRebootImpact tells the confirm dialog who a restart would disconnect: the whole OLT, every reseller's ONTs,
+// because a restart drops them all. Same access rule as the restart itself.
+func (s *Server) oltRebootImpact(w http.ResponseWriter, r *http.Request) {
+	oltID, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	u := userFrom(r)
+	linked := false
+	if u.OriginalRole == "reseller" && u.ID > 0 {
+		var one int
+		linked = s.db.QueryRowContext(r.Context(), `SELECT 1 FROM olt_resellers WHERE olt_id=? AND reseller_id=?`, oltID, u.ID).Scan(&one) == nil
+	}
+	if !canRebootOLT(u, linked) {
+		fail(w, 403, "you do not have access to restart this OLT")
+		return
+	}
+	var onts, ontsOnline, customers, customersOnline int64
+	err := s.db.QueryRowContext(r.Context(), `
+		SELECT COUNT(*), COALESCE(SUM(oi.run_state='online'),0),
+		       (SELECT COUNT(DISTINCT pc.id) FROM ont_inventory i JOIN pppoe_customers pc ON pc.onu_serial_number=i.serial_number WHERE i.olt_id=?),
+		       (SELECT COUNT(DISTINCT pc.id) FROM ont_inventory i JOIN pppoe_customers pc ON pc.onu_serial_number=i.serial_number
+		          JOIN radacct ra ON ra.username=pc.username AND ra.acctstoptime IS NULL WHERE i.olt_id=?)
+		FROM ont_inventory oi WHERE oi.olt_id=?`, oltID, oltID, oltID).Scan(&onts, &ontsOnline, &customers, &customersOnline)
+	if err != nil {
+		s.dbError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"onts": onts, "onts_online": ontsOnline, "customers": customers, "customers_online": customersOnline})
+}

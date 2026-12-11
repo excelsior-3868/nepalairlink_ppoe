@@ -115,6 +115,7 @@ func (s *Server) Handler() http.Handler {
 			r.With(need("admin")).Patch("/olts/{id}/onts/{ontId}/reseller", s.updateONTReseller)
 			r.With(need("operator")).Post("/olts/{id}/onts/{ontId}/reboot", s.rebootONT)
 			r.With(need("operator")).Post("/olts/{id}/reboot", s.rebootOLT)
+			r.With(need("operator")).Get("/olts/{id}/reboot-impact", s.oltRebootImpact)
 			r.With(need("operator")).Get("/olts/{id}/autofind", s.autofind)
 			r.With(need("operator")).Post("/olts/{id}/sync", s.startSync)
 			r.Get("/olts/{id}/sync-runs", s.syncRuns)
