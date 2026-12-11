@@ -1,9 +1,8 @@
 import { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Activity, CalendarClock, Cable, Network, RefreshCw, Router, TrendingUp, Trophy, UserPlus, Users2, Wifi } from 'lucide-react'
-import { AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
+import { Activity, CalendarClock, Cable, Network, RefreshCw, Router, Trophy, UserPlus, Users2, Wifi } from 'lucide-react'
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import { num, date, parseDate } from '../lib/format'
-import { bps } from '../lib/nmsFormat'
 import { StatCard, GlassCard, EmptyState } from './ui'
 
 const ROW_COLS: Record<number, string> = { 1: '', 2: 'lg:grid-cols-2', 3: 'lg:grid-cols-3' }
@@ -73,10 +72,6 @@ export default function NetworkDashboard({ metrics: m, role }: { metrics: any; r
   const maxPlan = Math.max(1, ...plans.map((p) => p.subscribers))
   const expiring = m.expiring_soon || { count: 0, within_days: 7 }
   const resellers: any[] = m.top_resellers || []
-  const nas: any[] = m.sessions_by_nas || []
-  const maxNas = Math.max(1, ...nas.map((n) => n.sessions))
-  const traffic: any[] = (net?.traffic || []).map((t: any) => ({ ...t, label: new Date(t.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }))
-  const scopeNote = role === 'admin' ? 'Whole network' : 'Your OLTs & subscribers'
 
   const navigate = useNavigate()
   const toCustomers = (view: string) => () => navigate(`/pppoe/customers?view=${view}`)
@@ -301,59 +296,6 @@ export default function NetworkDashboard({ metrics: m, role }: { metrics: any; r
         </GlassCard>
       </div>
 
-      {net && (
-        <div className="grid grid-cols-1 gap-4">
-          <GlassCard>
-            <Heading icon={<TrendingUp size={18} />} title="Network Traffic" note={`Last 24 hours · ${scopeNote}`} />
-            {traffic.length > 1 ? (
-              <ResponsiveContainer width="100%" height={240}>
-                <AreaChart data={traffic} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="trafficIn" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#10b981" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                    </linearGradient>
-                    <linearGradient id="trafficOut" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#6366f1" stopOpacity={0.3} />
-                      <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
-                  <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={32} />
-                  <YAxis tick={{ fontSize: 10 }} width={64} tickFormatter={(v) => bps(Number(v))} />
-                  <Tooltip formatter={(v: any) => bps(Number(v))} />
-                  <Legend />
-                  <Area type="monotone" dataKey="in_bps" name="In" stroke="#10b981" strokeWidth={2} fill="url(#trafficIn)" />
-                  <Area type="monotone" dataKey="out_bps" name="Out" stroke="#6366f1" strokeWidth={2} fill="url(#trafficOut)" />
-                </AreaChart>
-              </ResponsiveContainer>
-            ) : (
-              <EmptyState title="No traffic data yet">Traffic comes from SNMP-polled interfaces marked as monitored in the NMS.</EmptyState>
-            )}
-          </GlassCard>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-4">
-        <GlassCard>
-          <Heading icon={<Router size={18} />} title="Sessions By NAS" note="Online now" />
-          {nas.length === 0 ? (
-            <EmptyState>No live sessions.</EmptyState>
-          ) : (
-            <div className="space-y-3">
-              {nas.map((n) => (
-                <div key={n.nas_ip}>
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">{n.nas_name}</span>
-                    <span className="tabular-nums text-slate-500">{num(n.sessions)}</span>
-                  </div>
-                  <UtilBar pct={(n.sessions / maxNas) * 100} />
-                </div>
-              ))}
-            </div>
-          )}
-        </GlassCard>
-      </div>
     </div>
   )
 }
