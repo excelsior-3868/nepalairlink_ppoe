@@ -103,7 +103,9 @@ class ExpiredPortalTest extends TestCase
             ->assertSee('109134')
             ->assertSee('shekhar109134')
             ->assertSee('Fiber 50M')
-            ->assertSee('NRs. 1,499.99')
+            ->assertSee('Account disabled :: Please clear your dues')
+            ->assertDontSee('Amount due')
+            ->assertDontSee('1,499.99')
             ->assertSee('Golden Net');
 
         // No contact numbers or reseller names on the page.
@@ -113,13 +115,6 @@ class ExpiredPortalTest extends TestCase
             ->assertDontSee('tel:', false);
 
         $this->assertStringContainsString('no-store', $res->headers->get('Cache-Control'));
-    }
-
-    public function test_contract_price_overrides_plan_price(): void
-    {
-        $this->customer->update(['contract_price' => 999]);
-
-        $this->viaPortal('10.100.32.15')->assertSee('NRs. 999.00');
     }
 
     public function test_only_the_last_forwarded_for_entry_is_used(): void

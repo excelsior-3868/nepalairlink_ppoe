@@ -3,7 +3,6 @@
 namespace App\Http\Controllers;
 
 use App\Models\BrandingSetting;
-use App\Models\PppoeCustomer;
 use App\Services\Portal\ExpiredCustomerResolver;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -34,21 +33,10 @@ class ExpiredPortalController extends Controller
         return response()
             ->view('portal.expired', [
                 'customer' => $customer,
-                'due' => $customer ? $this->due($customer) : null,
                 'company' => config('services.portal.company_name') ?: ($branding?->property_name ?: 'Airlink'),
             ])
             ->header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
             ->header('Pragma', 'no-cache')
             ->header('X-Robots-Tag', 'noindex, nofollow');
-    }
-
-    /** Same price the recharge screen charges: per-customer contract price, else the plan's. */
-    private function due(PppoeCustomer $customer): ?float
-    {
-        if ($customer->contract_price !== null) {
-            return (float) $customer->contract_price;
-        }
-
-        return $customer->plan ? (float) $customer->plan->selling_price : null;
     }
 }

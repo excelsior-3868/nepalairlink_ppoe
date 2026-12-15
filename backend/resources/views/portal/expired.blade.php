@@ -16,18 +16,17 @@
   .greet { color: var(--ink); font-size: 22px; font-weight: 700; letter-spacing: -.01em; line-height: 1.3; }
   .msg p { font-size: 16px; }
   .msg p + p { margin-top: 10px; }
-  .due { margin-top: 26px; border-radius: 12px; background: #f5f8fc; border: 1px solid #dbe4f0; padding: 18px 20px; }
-  .label { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-  .amount { color: var(--ink); font-size: 30px; font-weight: 800; letter-spacing: -.02em; line-height: 1.25; margin-top: 4px; }
-  .badges { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .top { background: #e31e24; color: #fff; text-align: center; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 18px; line-height: 1.4; padding: 16px 20px; }
+  .badges { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px; }
   .badge { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 6px 12px; border-radius: 999px; background: #eff6ff; border: 1px solid #bfdbfe; font-size: 13px; line-height: 1.4; }
   .badge dt { color: #1d4ed8; }
   .badge dd { color: #1e3a8a; font-weight: 700; overflow-wrap: anywhere; }
   footer { text-align: center; color: var(--muted); font-size: 13px; padding: 8px 20px 32px; }
-  @media (max-width: 600px) { .card { margin: 16px 12px 20px; padding: 28px 20px; } .greet { font-size: 20px; } }
+  @media (max-width: 600px) { .top { font-size: 14px; padding: 12px 14px; } .card { margin: 16px 12px 20px; padding: 28px 20px; } .greet { font-size: 20px; } }
 </style>
 </head>
 <body>
+<header class="top">Account disabled :: Please clear your dues</header>
 <main class="card">
   <div class="head">
     <span class="icon" aria-hidden="true">
@@ -42,12 +41,6 @@
   </div>
 
   @if ($customer)
-    @if ($due !== null)
-      <div class="due">
-        <p class="label">Amount due</p>
-        <p class="amount">NRs. {{ number_format($due, 2) }}</p>
-      </div>
-    @endif
     <dl class="badges">
       @if ($customer->plan)
         <div class="badge"><dt>Package</dt><dd>{{ $customer->plan->name }}</dd></div>
