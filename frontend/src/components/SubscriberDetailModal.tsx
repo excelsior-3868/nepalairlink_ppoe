@@ -338,6 +338,38 @@ export default function SubscriberDetailModal({
                   <Field label="NAS IP" mono>{live?.nasipaddress || c.nas_ip}</Field>
                   <Field label="ONU Serial Number" mono>{c.onu_serial_number}</Field>
                   <Field label="ONU ID" mono>{c.onu_id}</Field>
+                  <Field label="OLT">
+                    {c.ont?.olt_name
+                      ?? (c.onu_serial_number
+                        ? <span className="text-slate-400 font-normal">Serial not found on any OLT</span>
+                        : <span className="text-slate-400 font-normal">Not linked to an ONT</span>)}
+                  </Field>
+                  <Field label="PON Port" mono>
+                    {c.ont && c.ont.pon_port != null
+                      ? `${c.ont.frame}/${c.ont.slot}/${c.ont.pon_port} · ONT ${c.ont.ont_id}`
+                      : null}
+                  </Field>
+                  <Field label="Optical Signal">
+                    {c.ont?.rx_power_dbm != null ? (
+                      <span
+                        title={c.ont.last_seen_at ? `Updated ${datet(c.ont.last_seen_at)}` : undefined}
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${
+                          Number(c.ont.rx_power_dbm) >= -24
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                            : Number(c.ont.rx_power_dbm) >= -27
+                            ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                            Number(c.ont.rx_power_dbm) >= -24 ? 'bg-emerald-500' : Number(c.ont.rx_power_dbm) >= -27 ? 'bg-amber-500' : 'bg-rose-500'
+                          }`}
+                        />
+                        {Number(c.ont.rx_power_dbm).toFixed(2)} dBm
+                      </span>
+                    ) : null}
+                  </Field>
                   <Field label="Online Since">{live?.acctstarttime ? datet(live.acctstarttime) : null}</Field>
                   <Field label="Last Seen">{lifetime?.last_seen ? datet(lifetime.last_seen) : null}</Field>
                   <Field label="Owner">{c.owner ? `${c.owner.name} (${c.owner.role})` : null}</Field>

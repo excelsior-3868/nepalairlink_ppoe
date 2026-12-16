@@ -262,11 +262,18 @@ class PppoeCustomerController extends Controller
         $customer->is_online = $live !== null && ! $customer->is_walled_garden;
         $customer->current_session = $live;
 
-        // The ONT this customer's serial maps to, so the details view can offer "Restart CPE".
+        // The ONT this customer's serial maps to, so the details view can offer "Restart CPE"
+        // and show which OLT and PON port the customer is connected through.
         $customer->ont = $customer->onu_serial_number
-            ? DB::table('ont_inventory')
-                ->where('serial_number', $customer->onu_serial_number)
-                ->first(['id', 'olt_id', 'run_state'])
+            ? DB::table('ont_inventory as oi')
+                ->leftJoin('devices as olt', 'olt.id', '=', 'oi.olt_id')
+                ->where('oi.serial_number', $customer->onu_serial_number)
+                ->first([
+                    'oi.id', 'oi.olt_id', 'oi.run_state',
+                    'olt.name as olt_name',
+                    'oi.frame', 'oi.slot', 'oi.pon_port', 'oi.ont_id',
+                    'oi.rx_power_dbm', 'oi.last_seen_at',
+                ])
             : null;
 
         return $this->ok($customer);
