@@ -13,6 +13,10 @@ import time
 import socket
 import base64
 import hashlib
+import hmac
+import json
+import urllib.request
+import urllib.error
 import telnetlib
 import subprocess
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -79,6 +83,78 @@ def decrypt_password(enc_b64):
     nonce = raw[:12]
     ciphertext = raw[12:]
     return aesgcm.decrypt(nonce, ciphertext, None).decode()
+
+# --- Targeted inventory sync ------------------------------------------------
+# The NMS reads each OLT's ONT list only once an hour (OLT_SYNC_INTERVAL), so a
+# newly registered ONT is missing from ont_inventory for up to an hour and its
+# customer cannot be linked. When a MAC table shows an online, still-unlinked
+# PPPoE customer on an ONT that inventory does not know yet, ask the NMS to
+# sync just that OLT (read-only). A global interval was rejected because every
+# extra telnet login risks the OLTs' "Reenter times have reached the upper
+# limit" lockout.
+NMS_API_URLS = [u for u in [os.getenv("NMS_API_URL"), "http://127.0.0.1:8080"] if u]
+SYNC_COOLDOWN_MIN = int(os.getenv("CPE_SYNC_COOLDOWN_MIN", "20"))
+
+def _b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+def nms_token(ttl=300):
+    """Short-lived HS256 JWT the NMS accepts (it signs its own tokens with APP_KEY)."""
+    now = int(time.time())
+    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    claims = _b64url(json.dumps({"sub": "cpe-correlator", "role": "operator", "iat": now, "exp": now + ttl},
+                                separators=(",", ":")).encode())
+    signing_input = header + b"." + claims
+    sig = _b64url(hmac.new(APP_KEY.encode(), signing_input, hashlib.sha256).digest())
+    return (signing_input + b"." + sig).decode()
+
+def find_unlinked_online_customer(cur, mac):
+    """Username of an online PPPoE customer on this MAC that has no ONU serial yet, else None."""
+    cur.execute("""
+        SELECT ra.username
+        FROM radacct ra
+        JOIN pppoe_customers pc ON pc.username = ra.username
+        WHERE ra.acctstoptime IS NULL
+          AND ra.callingstationid = %s
+          AND (pc.onu_serial_number IS NULL OR pc.onu_serial_number = '')
+        LIMIT 1
+    """, (mac,))
+    row = cur.fetchone()
+    return row["username"] if row else None
+
+def trigger_olt_sync(conn, olt, reasons, dry_run=False):
+    """Ask the NMS to sync one OLT, at most once per SYNC_COOLDOWN_MIN (counting syncs anyone started)."""
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT COUNT(*) AS n FROM olt_sync_runs
+            WHERE olt_id = %s AND started_at > NOW() - INTERVAL %s MINUTE
+        """, (olt["device_id"], SYNC_COOLDOWN_MIN))
+        recent = cur.fetchone()["n"]
+    sample = ", ".join(reasons[:5]) + (f" (+{len(reasons) - 5} more)" if len(reasons) > 5 else "")
+    if recent:
+        print(f"[*] {olt['name']}: {len(reasons)} customer(s) on ONTs not in inventory yet ({sample}); "
+              f"a sync ran in the last {SYNC_COOLDOWN_MIN} min, not triggering another.")
+        return
+    if dry_run:
+        print(f"[*] {olt['name']}: WOULD trigger inventory sync for {len(reasons)} unlinked customer(s): {sample}")
+        return
+    token = nms_token()
+    last_err = None
+    for base in NMS_API_URLS:
+        req = urllib.request.Request(f"{base}/api/v1/olts/{olt['device_id']}/sync", data=b"{}", method="POST",
+                                     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                print(f"[+] {olt['name']}: triggered inventory sync (HTTP {resp.status}) for {len(reasons)} "
+                      f"unlinked customer(s): {sample}")
+                return
+        except urllib.error.HTTPError as e:
+            # The NMS answered (e.g. 409 while another job holds the OLT): don't try another URL.
+            print(f"[!] {olt['name']}: NMS refused sync: HTTP {e.code} {e.read()[:200]!r}")
+            return
+        except Exception as e:
+            last_err = e
+    print(f"[!] {olt['name']}: could not reach the NMS API to trigger a sync: {last_err}")
 
 def normalize_mac(raw):
     clean = re.sub(r"[^0-9a-fA-F]", "", raw)
@@ -253,6 +329,8 @@ def run_correlation(dry_run=False, only_olt=None):
 
     total_matched = 0
     total_updated = 0
+    # OLT device_id -> (olt, ["username@F/S/P#ONT", ...]) for unlinked customers on ONTs missing from inventory
+    needs_sync = {}
 
     for olt in olts:
         print(f"\n[*] Processing OLT: {olt['name']} ({olt['ip']})...")
@@ -276,6 +354,12 @@ def run_correlation(dry_run=False, only_olt=None):
                 """, (olt["device_id"], entry["frame"], entry["slot"], entry["port"], entry["ont_id"]))
                 ont_row = cur.fetchone()
                 if not ont_row or not ont_row.get("serial_number"):
+                    # A new ONT the hourly inventory sync hasn't picked up yet? Only worth a
+                    # sync if an online customer on it is still waiting to be linked.
+                    waiting = find_unlinked_online_customer(cur, mac)
+                    if waiting:
+                        needs_sync.setdefault(olt["device_id"], (olt, []))[1].append(
+                            f"{waiting}@{entry['frame']}/{entry['slot']}/{entry['port']}#{entry['ont_id']}")
                     continue
 
                 sn = ont_row["serial_number"].strip()
@@ -317,6 +401,13 @@ def run_correlation(dry_run=False, only_olt=None):
                         total_updated += 1
                     else:
                         print(f"  [OK] User: {cust_username:22} already has SN: {sn}")
+
+    # All OLT telnet sessions are closed by now, so a sync never competes with our own logins.
+    for olt_obj, reasons in needs_sync.values():
+        try:
+            trigger_olt_sync(conn, olt_obj, reasons, dry_run=dry_run)
+        except Exception as ex:
+            print(f"[!] {olt_obj['name']}: targeted sync check failed: {ex}")
 
     conn.close()
     print(f"\n==========================================")
