@@ -278,7 +278,8 @@ Mera repo (`/home/airlink_mera`), shared FreeRADIUS only:
   - The authorized_keys line is prefixed with
     `from="<site egress IP>",restrict,port-forwarding,permitlisten="172.30.0.1:3307",permitlisten="127.0.0.1:2223",permitopen="172.30.0.2:3306"`.
   - VPS firewall: allow `172.30.0.0/16 → 172.30.0.1:3307/tcp`. The ufw rule goes into the
-    `install_link_vps` output.
+    `install_link_vps` output. Local firewall: allow `172.21.0.0/16 → 172.21.0.1:3308/tcp`
+    (`install_link_local`).
   - `install-ha.sh --site local|vps --dry-run` prints every command. The existing `common.sh` dry-run
     pattern is reused.
 - [ ] **Step 1: Failing tests:** `test_link_unit_has_exact_forwards` (grep the three `-R/-L` strings),
@@ -339,9 +340,9 @@ Mera repo (`/home/airlink_mera`), shared FreeRADIUS only:
     `/ha/maintenance` exists.
   - Laravel's `PORTAL_TRUSTED_PEERS` must now include the MikroTik's address as seen by the container.
     Document this in the README.
-- [ ] **Step 1: Write `deploy/ha/it/web.sh`** (failing first). It builds the web image, runs it with
-  `PORTAL_SECRET=itest-secret` and a stub `app` (php-fpm-less: a tiny nginx answering on 9000 is not
-  FastCGI, so assert with `nginx -T` instead), and asserts:
+- [ ] **Step 1: Write `deploy/ha/it/web.sh`** (failing first). It builds the web image and runs it
+  with `PORTAL_SECRET=itest-secret` and no `app` upstream: the FastCGI wiring is checked with
+  `nginx -T`, not by a request. It asserts:
   - `nginx -T` contains `fastcgi_param HTTP_X_PORTAL_SECRET itest-secret`;
   - `curl -H 'Host: golden-disabled.nepalairlink.com' /anything` returns 302 to `/expired`;
   - after `touch /ha/maintenance`, `curl /` and `curl /api/me` return 503 with the maintenance text;
@@ -361,7 +362,10 @@ Mera repo (`/home/airlink_mera`), shared FreeRADIUS only:
   `network_mode: service:nms`, `restart: "no"`, env from `.env`), `deploy/ship-images.sh` (build and
   push `golden/jobs`), `docker-compose.nexus.yml` (image name), `deploy/backup-golden-db.sh`
   (`RCLONE_REMOTE=""` ⇒ skip upload and exit 0), `deploy/lib/cron.sh` (the Local cron file no longer
-  runs the Python scripts on the host)
+  runs the Python scripts on the host). For §8: create `backend/app/Console/Commands/PruneNmsMetrics.php`
+  and `backend/tests/Feature/PruneNmsMetricsTest.php`, and schedule it in `backend/routes/console.php`.
+  `radacct` archiving and `radpostauth` trimming already run daily via `radius:prune-accounting`, on
+  whichever server runs the scheduler, so they need nothing new.
 
 **Interfaces:**
 - Produces:
@@ -374,15 +378,18 @@ Mera repo (`/home/airlink_mera`), shared FreeRADIUS only:
     `/usr/local/sbin/ovpn-health.sh` (copy it into the repo first, unchanged, as its own commit): `tun0`
     check, ping, MSS clamp, NMS restart after 4 failures, 30-min cooldown. It exits 0 without action
     when `ha_role_get` is not `primary`.
+  - `nms:prune-metrics {--days=90} {--batch=5000} {--apply}`: deletes NMS `metrics` rows older than
+    `--days` in batches, dry run without `--apply`; scheduled `dailyAt('03:45')->withoutOverlapping()`.
   - Logrotate: `/var/log/freeradius/radius.log` and `/var/log/freeradius/radacct/*/detail*`
     (excluding `golden-buffer/`, which the replay listener deletes), daily, `compress`, `rotate 30`,
     `copytruncate`.
 - [ ] **Step 1: Failing tests:** `test_ovpn_health_noop_when_not_primary` (no docker calls),
   `test_ovpn_health_pings_all_configured_olts` (6 ping calls), `test_backup_without_rclone_exits_zero`,
   `test_jobs_crontab_has_both_jobs_in_kathmandu`, `test_cron_local_has_no_host_python_jobs`. Update the
-  existing `test_cron_entries_exact_with_jobs` to the new expectation.
+  existing `test_cron_entries_exact_with_jobs` to the new expectation. In `PruneNmsMetricsTest`:
+  `test_dry_run_deletes_nothing`, `test_apply_deletes_only_rows_older_than_days`.
 - [ ] **Step 2: Run** → FAIL. **Step 3: Implement.**
-- [ ] **Step 4: Run** `bash deploy/tests/run.sh` → PASS. On the VPS run
+- [ ] **Step 4: Run** `bash deploy/tests/run.sh` → PASS and `php artisan test --filter=PruneNmsMetrics` → PASS. On the VPS run
   `docker compose -p ha-itest-jobs run --rm golden-jobs python -c "import pymysql, cryptography, telnetlib"`
   → exit 0.
 - [ ] **Step 5: Commit** `feat(jobs): golden-jobs container, OLT watchdog in repo, local-only backups`.
@@ -494,8 +501,7 @@ registry keep `unless-stopped`).
 - Consumes: `mt_local_seen`, `ha_peer_sql`, `promote-vps.sh` (Task 11; invoked as
   `promote-vps.sh --reason auto`).
 - Produces: `ha-watch.sh`, which runs only when the marker is `secondary`.
-  - **Probe:** `ha_peer_sql "SELECT 1"` with a 5 s timeout, plus `curl -m 5 http://127.0.0.1:2223`
-    (TCP connect only). Healthy if the SQL probe succeeds.
+  - **Probe:** `ha_peer_sql "SELECT 1"` with a 5 s timeout. Healthy if it succeeds.
   - **Counter** in `HA_DIR/watch.count`, measured in seconds of confirmed-down:
     - probe OK → reset to 0;
     - probe fails and `mt_local_seen` = 0 (MikroTik sees Local) → reset, `ha_alert warn "link down, Local alive"` (at most once per 30 min);
@@ -598,10 +604,10 @@ registry keep `unless-stopped`).
       `"set module status sql_golden_primary dead"`.
     - Step 4 polls Local `Seconds_Behind_Master=0` and GTID equality via `ha_peer_sql`, every 5 s,
       for up to 300 s.
-    - Step 5 = insert the peer request `become_primary` on Local, wait for `done_at` (60 s), then
-      `repl-seed.sh` is **not** rerun: the VPS starts replicating from Local with
-      `MASTER_USE_GTID=slave_pos`, then `mt_radius_make_first local` and
-      `mt_dns_set golden-disabled.nepalairlink.com 172.16.17.17`.
+    - Step 5 = insert the peer request `become_primary` on Local and wait for its `done_at` (60 s).
+      Then the VPS starts replicating from Local (`CHANGE MASTER … MASTER_USE_GTID=slave_pos`,
+      `START SLAVE`; no re-seed, because the histories are equal). Finally
+      `mt_radius_make_first local` and `mt_dns_set golden-disabled.nepalairlink.com 172.16.17.17`.
     - Step 6 = `ha_role_set secondary` (the guard stops the VPS stack) and
       `"set module status sql_golden_primary alive"`.
 
