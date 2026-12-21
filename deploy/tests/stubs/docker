@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Test stub: records the call, replays canned output/exit code from $TMP.
+n="$(basename "$0")"
+echo "$0 $*" >> "$TMP/calls.log"
+[ -f "$TMP/stub.$n.out" ] && cat "$TMP/stub.$n.out"
+[ -f "$TMP/stub.$n.rc" ] && exit "$(cat "$TMP/stub.$n.rc")"
+exit 0

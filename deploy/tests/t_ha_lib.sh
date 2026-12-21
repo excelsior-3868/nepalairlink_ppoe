@@ -1,0 +1,96 @@
+_ha_env() {
+  export HA_DIR="$TMP/ha"; mkdir -p "$HA_DIR"
+  cat > "$TMP/ha.env" <<EOF
+HA_SITE=local
+HA_DIR=$HA_DIR
+COMPOSE_DIR=$TMP/compose
+DB_CONTAINER=golden-db
+RADIUS_CONTAINER=golden-radius
+MT_URL=https://10.0.0.1
+MT_USER=ha
+MT_PASS=secret
+MT_PINNED_KEY=abc123
+HA_ALERT_WEBHOOK=${1-}
+DB_ROOT_PASSWORD=rootpw
+HA_ADMIN_PASSWORD=adminpw
+EOF
+  source "$REPO_ROOT/deploy/ha/lib/ha.sh"
+  ha_load_env "$TMP/ha.env"
+}
+
+test_ha_load_env_missing_key_names_it() {
+  source "$REPO_ROOT/deploy/ha/lib/ha.sh"
+  printf 'HA_SITE=local\nHA_DIR=%s\n' "$TMP" > "$TMP/ha.env"
+  out="$( (ha_load_env "$TMP/ha.env") 2>&1 )" && return 1
+  assert_contains "$out" "COMPOSE_DIR"
+}
+test_ha_load_env_exports_values() {
+  _ha_env
+  assert_eq "$HA_SITE" local; assert_eq "$DB_CONTAINER" golden-db
+  assert_eq "$LOCAL_IP" 172.16.17.17; assert_eq "$VPS_IP" 169.58.174.21
+  assert_eq "$DB_ROOT_PASSWORD" rootpw
+}
+test_ha_role_set_rejects_unknown_role() {
+  _ha_env
+  assert_fails ha_role_set leader
+}
+test_ha_role_roundtrip() {
+  _ha_env
+  ha_role_set fenced; assert_eq "$(ha_role_get)" fenced
+  ha_role_set primary; assert_eq "$(ha_role_get)" primary
+}
+test_ha_role_get_unknown_when_absent() {
+  _ha_env
+  assert_eq "$(ha_role_get)" unknown
+}
+test_ha_alert_writes_alert_log_and_posts_webhook() {
+  _ha_env http://hook.test/x; use_stubs
+  ha_alert crit "db down" 2>/dev/null
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "db down"
+  assert_contains "$(cat "$HA_DIR/ha-history.log")" "db down"
+  assert_contains "$(cat "$TMP/curl.args")" '"severity":"crit"'
+  assert_contains "$(cat "$TMP/curl.args")" "-m 10"
+}
+test_ha_alert_no_webhook_no_curl() {
+  _ha_env ""; use_stubs
+  ha_alert warn "x" 2>/dev/null
+  [ ! -e "$TMP/curl.args" ]
+}
+test_ha_alert_webhook_failure_is_ignored() {
+  _ha_env http://hook.test/x; use_stubs
+  echo 7 > "$TMP/stub.curl.rc"
+  ha_alert crit "boom" 2>/dev/null
+}
+test_ha_lock_second_holder_fails() {
+  _ha_env
+  ( ha_lock sync; sleep 2 ) &
+  sleep 0.5
+  assert_fails ha_lock sync
+  wait
+}
+test_ha_sql_uses_db_container() {
+  _ha_env; use_stubs
+  ha_sql "select 1"
+  assert_contains "$(cat "$TMP/calls.log")" "exec -i golden-db mariadb -uroot -prootpw -N -B -e select 1"
+}
+test_ha_peer_sql_targets_vps_from_local() {
+  _ha_env; use_stubs
+  ha_peer_sql "select 2"
+  c="$(cat "$TMP/calls.log")"
+  assert_contains "$c" "-h 172.21.0.1 -P 3308"
+  assert_contains "$c" "-uha_admin -padminpw"
+  assert_contains "$c" "--connect-timeout=5"
+}
+test_ha_compose_and_radmin() {
+  _ha_env; use_stubs
+  ha_compose ps; ha_radmin "show client list"
+  c="$(cat "$TMP/calls.log")"
+  assert_contains "$c" "compose --project-directory $TMP/compose ps"
+  assert_contains "$c" "exec golden-radius radmin -e show client list"
+}
+test_ha_json_get() {
+  _ha_env
+  echo '{"a":"x","n":3}' > "$TMP/j.json"
+  assert_eq "$(ha_json_get "$TMP/j.json" a)" x
+  assert_eq "$(ha_json_get "$TMP/j.json" n)" 3
+}

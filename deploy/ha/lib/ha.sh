@@ -1,0 +1,81 @@
+# Shared helpers for the Golden HA scripts. Sourced, never executed.
+
+LOCAL_IP=172.16.17.17
+VPS_IP=169.58.174.21
+export LOCAL_IP VPS_IP
+
+_HA_REQUIRED_KEYS="HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER MT_URL MT_USER MT_PASS MT_PINNED_KEY"
+
+# ha_load_env [file]: load the HA env file and export its values; fails naming the first missing key.
+ha_load_env() {
+  local file="${1:-/etc/golden-ha/ha.env}" k
+  [ -r "$file" ] || { echo "ha: cannot read env file $file" >&2; return 1; }
+  set -a; . "$file"; set +a
+  for k in $_HA_REQUIRED_KEYS; do
+    [ -n "${!k:-}" ] || { echo "ha: missing key $k in $file" >&2; return 1; }
+  done
+  export HA_ALERT_WEBHOOK="${HA_ALERT_WEBHOOK:-}"
+}
+
+ha_log() {
+  local line
+  line="$(date '+%F %T') ${HA_SCRIPT:-$(basename "$0")} $*"
+  echo "$line" >&2
+  echo "$line" >> "$HA_DIR/ha-history.log"
+}
+
+# ha_alert <warn|crit> <msg>
+ha_alert() {
+  local sev="$1"; shift
+  local msg="$*"
+  ha_log "ALERT[$sev] $msg"
+  echo "$(date '+%F %T') $sev $msg" >> "$HA_DIR/ha-alerts.log"
+  if [ -n "${HA_ALERT_WEBHOOK:-}" ]; then
+    local body
+    body="$(HA_SEV="$sev" HA_MSG="$msg" python3 -c 'import json,os,time
+print(json.dumps({"site":os.environ["HA_SITE"],"severity":os.environ["HA_SEV"],"message":os.environ["HA_MSG"],"at":time.strftime("%Y-%m-%dT%H:%M:%S%z")},separators=(",",":")))')"
+    curl -sS -m 10 -X POST -H 'Content-Type: application/json' -d "$body" "$HA_ALERT_WEBHOOK" >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+ha_role_get() {
+  if [ -f "$HA_DIR/role" ]; then cat "$HA_DIR/role"; else echo unknown; fi
+}
+
+ha_role_set() {
+  case "$1" in
+    primary|secondary|fenced|resyncing|standby) ;;
+    *) echo "ha: invalid role '$1'" >&2; return 1 ;;
+  esac
+  local tmp="$HA_DIR/role.tmp.$$"
+  echo "$1" > "$tmp" && mv "$tmp" "$HA_DIR/role"
+}
+
+# ha_lock <name>: non-blocking lock held for the life of the calling shell.
+ha_lock() {
+  local fd
+  exec {fd}>"$HA_DIR/$1.lock" || return 1
+  flock -n "$fd" || { exec {fd}>&-; return 1; }
+}
+
+ha_sql() {
+  docker exec -i "$DB_CONTAINER" mariadb -uroot -p"${DB_ROOT_PASSWORD:-}" -N -B -e "$1"
+}
+
+ha_peer_sql() {
+  local host=172.21.0.1 port=3308
+  [ "$HA_SITE" = vps ] && { host=172.30.0.1; port=3307; }
+  docker exec -i "$DB_CONTAINER" mariadb -h "$host" -P "$port" -uha_admin -p"${HA_ADMIN_PASSWORD:-}" \
+    --connect-timeout=5 -N -B -e "$1"
+}
+
+ha_compose() { docker compose --project-directory "$COMPOSE_DIR" "$@"; }
+
+ha_radmin() { docker exec "$RADIUS_CONTAINER" radmin -e "$1"; }
+
+ha_json_get() {
+  python3 -c 'import json,sys
+v=json.load(open(sys.argv[1]))[sys.argv[2]]
+print(v if not isinstance(v,(dict,list)) else json.dumps(v))' "$1" "$2"
+}

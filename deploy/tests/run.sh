@@ -12,7 +12,9 @@ assert_contains() { case "$1" in *"$2"*) ;; *) echo "    assert_contains failed:
 assert_not_contains() { case "$1" in *"$2"*) echo "    assert_not_contains failed: [$2] found ${3:-}"; return 1;; *) ;; esac; }
 assert_fails()    { if ( "$@" ) >/dev/null 2>&1; then echo "    assert_fails failed: command succeeded: $*"; return 1; fi; }
 assert_file()     { [ -e "$1" ] || { echo "    assert_file failed: $1 missing"; return 1; }; }
-export -f assert_eq assert_contains assert_not_contains assert_fails assert_file
+# Opt-in: a test calls use_stubs to put deploy/tests/stubs (docker, curl, ssh) first in PATH.
+use_stubs()       { export PATH="$TESTS_DIR/stubs:$PATH"; }
+export -f assert_eq assert_contains assert_not_contains assert_fails assert_file use_stubs
 
 for f in "$TESTS_DIR"/t_*.sh; do [ -e "$f" ] && source "$f"; done
 
