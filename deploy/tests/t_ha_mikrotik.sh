@@ -101,3 +101,38 @@ test_mt_dns_set_missing_entry_fails() {
   assert_fails mt_dns_set nope.example 9.9.9.9
   assert_not_contains "$(cat "$TMP/calls.log")" PATCH
 }
+
+test_mt_password_not_on_argv() {
+  _mt_setup; echo '[]' > "$TMP/stub.curl.out"
+  mt_call GET radius >/dev/null 2>&1
+  assert_not_contains "$(cat "$TMP/calls.log")" s3cretpw
+  assert_contains "$(cat "$TMP/curl.stdin")" 'user = "api:s3cretpw"'
+}
+test_mt_radius_first_object_is_unreachable() {
+  _mt_setup; echo '{}' > "$TMP/stub.curl.out"
+  local rc=0; mt_radius_first >/dev/null || rc=$?
+  assert_eq "$rc" 2
+}
+test_mt_radius_first_empty_list_is_unreachable() {
+  _mt_setup; echo '[]' > "$TMP/stub.curl.out"
+  local rc=0; mt_radius_first >/dev/null || rc=$?
+  assert_eq "$rc" 2
+}
+test_mt_requires_pinned_key() {
+  _mt_setup; MT_PINNED_KEY=""; echo '[]' > "$TMP/stub.curl.out"
+  local rc=0; mt_call GET radius >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 2
+  [ ! -e "$TMP/calls.log" ]
+}
+test_mt_dns_set_rejects_non_ipv4() {
+  _mt_setup; echo '[{".id":"*A","name":"x.example"}]' > "$TMP/stub.curl.out"
+  local rc=0; mt_dns_set x.example '1.1.1.1","x":"y' >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  [ ! -e "$TMP/calls.log" ]
+}
+test_mt_curl_failure_logs_exit_code() {
+  _mt_setup; echo 28 > "$TMP/stub.curl.rc"
+  mt_call GET radius >/dev/null 2>&1 || true
+  assert_contains "$(cat "$HA_DIR/ha-history.log")" "curl exit 28"
+  assert_not_contains "$(cat "$HA_DIR/ha-history.log")" s3cretpw
+}
