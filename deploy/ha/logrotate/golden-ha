@@ -1,6 +1,6 @@
 # HA host logs: daily, compressed, 30 days. @HA_DIR@ is filled in by install-ha.sh.
 # copytruncate: the scripts append with ">>" and never hold the file open.
-@HA_DIR@/ha-history.log @HA_DIR@/ha-alerts.log /var/log/ovpn-health.log /var/log/radacct-retention.log {
+@HA_DIR@/ha-history.log @HA_DIR@/ha-alerts.log /var/log/ovpn_health.log /var/log/radacct-retention.log {
     daily
     rotate 30
     compress

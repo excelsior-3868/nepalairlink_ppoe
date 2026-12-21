@@ -5,7 +5,7 @@
 #   - then starts `ha-agent.sh --peer-requests` detached (never blocks this run)
 # Read-only: never changes a role or any DB state and never raises an alert. Every remote call is
 # bounded (HA_PEER_TIMEOUT=5, curl -m 5), so a dead tunnel or router cannot stall the tick.
-# Env: HA_ENV, HA_STANDBY_DIR, HA_STATE_GROUP (default www-data), HA_PEER_LAUNCH (test override).
+# Env: HA_ENV, HA_LOCAL_TIMEOUT (default 5), HA_STANDBY_DIR, HA_STATE_GROUP (default www-data), HA_PEER_LAUNCH (test override).
 set -uo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 HA_SCRIPT=ha-state.sh
@@ -16,6 +16,11 @@ HA_SCRIPT=ha-state.sh
 ha_load_env "${HA_ENV:-/etc/golden-ha/ha.env}" || exit 1
 export HA_PEER_TIMEOUT=5
 GROUP="${HA_STATE_GROUP:-www-data}"
+LOCAL_T="${HA_LOCAL_TIMEOUT:-5}"
+# Local DB calls are bounded too (ha_sql / ha_slave_status are shell functions: run them in a child bash).
+export -f ha_sql ha_slave_status
+local_sql() { timeout -k 1 "$LOCAL_T" bash -c 'ha_sql "$1"' _ "$1"; }
+local_slave() { timeout -k 1 "$LOCAL_T" bash -c 'ha_slave_status'; }
 STANDBY_DIR="${HA_STANDBY_DIR:-/var/www/golden-standby}"
 
 ha_lock ha-state || exit 0
@@ -26,6 +31,19 @@ _publish() { # tmpfile dest mode
   chmod "$3" "$1" && mv -f "$1" "$2"
 }
 
+# --- peer requests first, so a hung local DB can never keep them from running. Detached and one at a
+# time (a promote can run 15 minutes). A failed transient unit stays loaded and would make systemd-run
+# fail with "already loaded" forever: reset-failed before launching, and --collect so failures vanish.
+if ! systemctl is-active --quiet golden-ha-peer 2>/dev/null; then
+  if [ -n "${HA_PEER_LAUNCH:-}" ]; then
+    "$HA_PEER_LAUNCH" >/dev/null 2>&1 || true
+  else
+    systemctl reset-failed golden-ha-peer >/dev/null 2>&1 || true
+    systemd-run --collect --no-block --unit=golden-ha-peer "$HA_HERE/ha-agent.sh" --peer-requests >/dev/null 2>&1 \
+      || ha_log "ha-state: could not start golden-ha-peer"
+  fi
+fi
+
 role="$(ha_role_get)"
 
 # --- peer (role first: when that fails the tunnel is down and the other peer queries are skipped) ---
@@ -34,7 +52,7 @@ out="$(ha_peer_sql "SELECT role FROM golden_ha.node_state WHERE id=1" 2>/dev/nul
   peer_role="$(head -n1 <<<"$out")"; tunnel_up=true; }
 
 # VPS DB: orphans and takeovers live there (local query on the VPS, via the peer on Local).
-vps_sql() { if [ "$HA_SITE" = vps ]; then ha_sql "$1"; else ha_peer_sql "$1"; fi; }
+vps_sql() { if [ "$HA_SITE" = vps ]; then local_sql "$1"; else ha_peer_sql "$1"; fi; }
 takeover="" orphans="" have_vps_db=0
 if [ "$HA_SITE" = vps ] || [ "$tunnel_up" = true ]; then
   have_vps_db=1
@@ -42,10 +60,10 @@ if [ "$HA_SITE" = vps ] || [ "$tunnel_up" = true ]; then
   orphans="$(vps_sql "SELECT name, IF(reviewed_by IS NULL,'-',CONCAT('+',reviewed_by)) FROM golden_ha.orphans ORDER BY id" 2>/dev/null)" || orphans=""
 fi
 
-since="$(ha_sql "SELECT UNIX_TIMESTAMP(updated_at) FROM golden_ha.node_state WHERE id=1" 2>/dev/null | head -n1)" || since=""
+since="$(local_sql "SELECT UNIX_TIMESTAMP(updated_at) FROM golden_ha.node_state WHERE id=1" 2>/dev/null | head -n1)" || since=""
 
 # --- replication (only a replica has a slave status) ---
-st="$(ha_slave_status 2>/dev/null || true)"
+st="$(local_slave 2>/dev/null || true)"
 io="$(sed -n 's/^ *Slave_IO_Running: //p' <<<"$st" | head -1)"
 sq="$(sed -n 's/^ *Slave_SQL_Running: //p' <<<"$st" | head -1)"
 lag="$(sed -n 's/^ *Seconds_Behind_Master: //p' <<<"$st" | head -1)"
@@ -133,12 +151,4 @@ sys.stdout.write(page)
   fi
 fi
 
-# --- peer requests: detached, once at a time (a promote can run 15 minutes) ---
-if ! systemctl is-active --quiet golden-ha-peer 2>/dev/null; then
-  if [ -n "${HA_PEER_LAUNCH:-}" ]; then
-    "$HA_PEER_LAUNCH" >/dev/null 2>&1 || true
-  else
-    systemd-run --no-block --unit=golden-ha-peer "$HA_HERE/ha-agent.sh" --peer-requests >/dev/null 2>&1 || true
-  fi
-fi
 exit 0

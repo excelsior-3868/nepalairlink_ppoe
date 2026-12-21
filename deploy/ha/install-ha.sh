@@ -10,11 +10,30 @@ set -euo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck disable=SC1091
 . "$HA_HERE/../lib/common.sh"
+eval "_common_write_file() $(declare -f write_file | tail -n +2)"
+
+# _ha_safe_target <path>: every writer calls this before touching a path (no-op under --dry-run).
+#  - test context (HA_TESTING=1 from run.sh, or TMP set) without HA_INSTALL_ROOT: die, never write the host.
+#  - staged install: the path must lie under HA_INSTALL_ROOT.
+_ha_safe_target() {
+  [ "$DRY_RUN" != 1 ] || return 0
+  if [ -z "$R" ]; then
+    if [ "${HA_TESTING:-}" = 1 ] || [ -n "${TMP:-}" ]; then
+      die "refusing to write $1: test context (HA_TESTING/TMP set) without HA_INSTALL_ROOT"
+    fi
+    return 0
+  fi
+  case "$1" in "$R"/*) ;; *) die "refusing to write $1: outside HA_INSTALL_ROOT $R" ;; esac
+}
+
+# write_file PATH MODE  (content on stdin): common.sh's version behind the target check.
+write_file() { _ha_safe_target "$1"; _common_write_file "$@"; }
 
 # run: print under --dry-run; in a staged install (HA_INSTALL_ROOT) skip system-wide commands and drop
 # owner options of install (the users may not exist); otherwise execute.
 run() {
   if [ "$DRY_RUN" = 1 ]; then echo "+ $*"; return 0; fi
+  case "$1" in install|cp|chmod|chgrp|mv|rm) _ha_safe_target "${!#}" ;; esac
   if [ -n "$R" ]; then
     case "$1" in
       systemctl|ufw|useradd|chown|chgrp|sshd) echo "+ [staged: skipped] $*"; return 0 ;;
@@ -173,6 +192,7 @@ ha_dir_for_site() {
 set_env_var() {
   local file="$1" key="$2" val="$3" tmp
   if [ "$DRY_RUN" = 1 ]; then echo "+ set $key=$val in $file"; return 0; fi
+  _ha_safe_target "$file"
   tmp="$(umask 077; mktemp "$file.XXXXXX")"
   K="$key" V="$val" awk 'BEGIN{k=ENVIRON["K"]; v=ENVIRON["V"]}
     index($0,k"=")==1 { if(!d){print k"="v; d=1}; next }
@@ -214,9 +234,32 @@ render_cron() {
 # Golden HA host jobs (installed by deploy/ha/install-ha.sh).
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-*/2 * * * * root $DEST_REAL/deploy/ha/ovpn-health.sh >> /var/log/ovpn-health.log 2>&1
+*/2 * * * * root /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 $DEST_REAL/deploy/ha/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1
 30 4 * * * root $DEST_REAL/deploy/ha/radacct-retention.sh >> /var/log/radacct-retention.log 2>&1
 EOT
+}
+
+# The live hosts already run ovpn-health from the root crontab (vpn-mss-clamp/install.sh). This installer's
+# /etc/cron.d entry replaces it: comment the old line out (idempotent) so the watchdog never runs twice.
+# Staged installs touch no real crontab unless HA_CRONTAB names a stub.
+retire_old_ovpn_cron() {
+  local cmd="${HA_CRONTAB:-}"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ crontab: comment out the existing root-crontab ovpn-health.sh line (replaced by /etc/cron.d/golden-ha)"
+    return 0
+  fi
+  if [ -z "$cmd" ]; then
+    [ -z "$R" ] || { log "staged install: root crontab not touched"; return 0; }
+    cmd=crontab
+  fi
+  local cur new
+  cur="$("$cmd" -l 2>/dev/null || true)"
+  new="$(printf '%s\n' "$cur" | awk '/ovpn-health\.sh/ && $0 !~ /^[ \t]*#/ { print "# replaced by /etc/cron.d/golden-ha: " $0; next } { print }')"
+  [ -n "$cur" ] || return 0
+  if [ "$new" != "$cur" ]; then
+    printf '%s\n' "$new" | "$cmd" -
+    log "root crontab: old ovpn-health.sh line commented out (now in /etc/cron.d/golden-ha)"
+  fi
 }
 
 render_logrotate() {
@@ -239,8 +282,14 @@ install_tree() {
   run install -d -m 755 "$DEST/deploy"
   run install -d -m 755 "$DEST/deploy/ha"
   # Running the installer from the installed copy: nothing to copy (cp would refuse the same file).
-  if [ "$HA_HERE" = "$DEST/deploy/ha" ]; then log "already running from $DEST/deploy/ha; not copying"
-  else run cp -a "$HA_HERE/." "$DEST/deploy/ha/"; fi
+  if [ "$HA_HERE" = "$DEST/deploy/ha" ]; then
+    log "already running from $DEST/deploy/ha; not copying"
+  else
+    run cp -a "$HA_HERE/." "$DEST/deploy/ha/"
+    # install-ha.sh sources ../lib/common.sh: the installed copy must be re-runnable.
+    run install -d -m 755 "$DEST/deploy/lib"
+    run install -m 644 "$HA_HERE/../lib/common.sh" "$DEST/deploy/lib/common.sh"
+  fi
 }
 
 install_ha_dir() {
@@ -249,7 +298,11 @@ install_ha_dir() {
   run install -d -m 2750 -o root -g www-data "$R$dir"
   run chgrp -R www-data "$R$dir"
   run chmod -R g+rX "$R$dir"
-  local cenv="${HA_COMPOSE_ENV:-$R$INSTALL_DIR/.env}"
+  # Compose project: HA_COMPOSE_ENV, else COMPOSE_DIR of an existing ha.env (this script may run from the
+  # installed copy), else the checkout this script belongs to. A staged install keeps it under the root.
+  local cdir=""
+  [ -r "$HA_ENV_FILE" ] && cdir="$(sed -n 's/^COMPOSE_DIR=//p' "$HA_ENV_FILE" | head -n1)"
+  local cenv="${HA_COMPOSE_ENV:-$R${cdir:-$INSTALL_DIR}/.env}"
   [ -z "$R" ] || run install -d -m 755 "$(dirname "$cenv")"
   set_env_var "$cenv" HA_DIR "$dir"
 }
@@ -262,6 +315,7 @@ install_ha_core() {
   install_unit golden-ha-state.service
   install_unit golden-ha-state.timer
   render_cron | write_file "$R/etc/cron.d/golden-ha" 644
+  retire_old_ovpn_cron
   run install -m 644 "$HA_HERE/logrotate/golden-freeradius" "$R/etc/logrotate.d/golden-freeradius"
   render_logrotate | write_file "$R/etc/logrotate.d/golden-ha" 644
   run systemctl daemon-reload
@@ -284,6 +338,15 @@ install_standby_vps() {
   log "note: add 'include /etc/nginx/golden-standby.conf;' to the golden.nepalairlink.com server block, then nginx -t and reload by hand"
 }
 
+# A real (non-dry-run, unstaged) install: root only, and say where it writes before changing anything.
+ha_preflight() {
+  [ "$DRY_RUN" != 1 ] || return 0
+  if [ -n "$R" ]; then log "staged install under $R (system commands skipped)"; return 0; fi
+  [ "$(id -u)" = 0 ] || die "a real install must run as root (id -u is $(id -u)); use --dry-run to preview"
+  log "REAL install on this host: $DEST, $CONF_DIR, $UNIT_DIR, /etc/cron.d/golden-ha, /etc/logrotate.d, $(ha_dir_for_site)" \
+      "(HA_DIR), compose .env, $STANDBY_DIR (vps)"
+}
+
 ha_main() {
   ha_parse_args "$@"
   ha_paths
@@ -297,6 +360,8 @@ ha_main() {
     logrotate) render_logrotate; return ;;
     *) die "--render: cron|agent-path|ha-env|logrotate" ;;
   esac
+  _ha_safe_target "$CONF_DIR"        # test context without a staging root dies here, before any change
+  ha_preflight
   # Render once, before any change: dies on bad/missing values (a --pubkey-file may be a pipe: read once).
   if [ "$SITE" = vps ]; then AK_LINE="$(render_authorized_keys)"; fi
   install_tree

@@ -24,7 +24,7 @@ for t in $(declare -F | awk '{print $3}' | grep '^test_' | sort); do
   tmp="$(mktemp -d)"
   # errexit is ignored inside an `if (...)` condition, so run the subshell as a
   # plain command and inspect $? afterwards: every failing assertion must count.
-  ( cd "$tmp"; export TMP="$tmp" HA_INSTALL_ROOT="$tmp/root"; set -e; "$t" ) >"$tmp/out" 2>&1; rc=$?
+  ( cd "$tmp"; export TMP="$tmp" HA_INSTALL_ROOT="$tmp/root" HA_TESTING=1; set -e; "$t" ) >"$tmp/out" 2>&1; rc=$?
   if [ "$rc" -eq 0 ]; then
     pass=$((pass+1)); echo "PASS $t"
   else

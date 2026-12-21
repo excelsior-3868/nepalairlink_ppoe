@@ -8,8 +8,9 @@ _state_setup() {
   export HA_STANDBY_DIR="$TMP/standby" HA_PEER_LAUNCH="$TMP/bin/fake-launch" HA_PEER_TIMEOUT=5
   mkdir -p "$HA_STANDBY_DIR"
   printf '#!/usr/bin/env bash\necho launched >> "$TMP/launch.log"\n' > "$TMP/bin/fake-launch"
-  printf '#!/usr/bin/env bash\n[ "$1" = is-active ] && [ -e "$TMP/peer-unit-active" ] && exit 0\nexit 3\n' > "$TMP/bin/systemctl"
-  chmod +x "$TMP/bin/fake-launch" "$TMP/bin/systemctl"
+  printf '#!/usr/bin/env bash\necho "systemctl $*" >> "$TMP/sys.log"\n[ "$1" = is-active ] && [ -e "$TMP/peer-unit-active" ] && exit 0\n[ "$1" = is-active ] && exit 3\nexit 0\n' > "$TMP/bin/systemctl"
+  printf '#!/usr/bin/env bash\necho "systemd-run $*" >> "$TMP/sys.log"\n' > "$TMP/bin/systemd-run"
+  chmod +x "$TMP/bin/fake-launch" "$TMP/bin/systemctl" "$TMP/bin/systemd-run"
   : > "$TMP/db.rules"
 }
 _state_peer_ok() { _rule db.rules '*' 'peer-sql*SELECT role*' 0 "$1"; }
@@ -122,9 +123,39 @@ test_state_launches_peer_requests_unless_unit_active() {
   [ ! -e "$TMP/launch.log" ]
   [ -f "$HA_DIR/ha-state.json" ]
 }
-test_state_default_launch_is_systemd_run_no_block() {
-  grep -qF 'systemd-run --no-block --unit=golden-ha-peer' "$STATE"
-  grep -qF -- '--peer-requests' "$STATE"
+test_state_default_launch_resets_failed_unit_and_collects() {
+  _state_setup local primary local; _state_peer_ok secondary
+  unset HA_PEER_LAUNCH
+  bash "$STATE" </dev/null
+  log="$(cat "$TMP/sys.log")"
+  assert_contains "$log" "systemd-run --collect --no-block --unit=golden-ha-peer"
+  assert_contains "$log" "ha-agent.sh --peer-requests"
+  # a failed transient unit would block every later launch: reset-failed comes first
+  a="$(grep -n 'reset-failed golden-ha-peer' "$TMP/sys.log" | head -1 | cut -d: -f1)"
+  b="$(grep -n '^systemd-run' "$TMP/sys.log" | head -1 | cut -d: -f1)"
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+  # still not launched while the unit is active
+  : > "$TMP/sys.log"; touch "$TMP/peer-unit-active"
+  bash "$STATE" </dev/null
+  ! grep -q '^systemd-run' "$TMP/sys.log"
+}
+test_state_hung_local_db_still_launches_and_writes_degraded_state() {
+  _state_setup vps secondary vps; _state_peer_ok primary
+  mv "$TMP/bin/docker" "$TMP/bin/docker.real"
+  cat > "$TMP/bin/docker" <<'EOT'
+#!/usr/bin/env bash
+case " $* " in *" -h "*) exec "$TMP/bin/docker.real" "$@" ;; esac
+exec sleep 60
+EOT
+  chmod +x "$TMP/bin/docker"
+  export HA_LOCAL_TIMEOUT=1
+  SECONDS=0; bash "$STATE" </dev/null; took=$SECONDS
+  [ "$took" -lt 20 ]
+  assert_eq "$(cat "$TMP/launch.log")" launched
+  assert_eq "$(_state_json since)" null
+  assert_eq "$(_state_json replication)" null
+  assert_eq "$(_state_json role)" '"secondary"'
+  assert_eq "$(_state_json peer_role)" '"primary"'
 }
 test_state_skips_when_locked() {
   _state_setup local primary local; _state_peer_ok secondary
@@ -196,7 +227,7 @@ test_install_ha_dir_is_overridable() {
 }
 test_install_renders_cron() {
   out="$(bash "$INSTALL_HA" --site local --render cron)"
-  assert_contains "$out" "*/2 * * * * root /opt/golden-ha/deploy/ha/ovpn-health.sh"
+  assert_contains "$out" "*/2 * * * * root /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /opt/golden-ha/deploy/ha/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1"
   assert_contains "$out" "/opt/golden-ha/deploy/ha/radacct-retention.sh"
   assert_contains "$out" "SHELL=/bin/bash"
 }
@@ -228,26 +259,28 @@ test_install_renders_ha_env_for_site() {
 test_install_ha_env_is_mode_600() {
   out="$(_inst --site local)"
   assert_contains "$out" "/etc/golden-ha/ha.env (mode 600)"
-  ( . "$INSTALL_HA"; DRY_RUN=0; HA_ENV_FILE="$TMP/ha.env"; SITE=local; ha_env_write )
-  assert_eq "$(stat -c %a "$TMP/ha.env")" 600
-  grep -q '^HA_DIR=/data/golden_billing/ha' "$TMP/ha.env"
+  E="$HA_INSTALL_ROOT/etc/golden-ha/ha.env"
+  ( . "$INSTALL_HA"; DRY_RUN=0; SITE=local; ha_env_write )
+  assert_eq "$(stat -c %a "$E")" 600
+  grep -q '^HA_DIR=/data/golden_billing/ha' "$E"
   # an existing file keeps its secrets, HA_DIR is updated in place, mode goes back to 600
-  sed -i 's/^MT_PASS=.*/MT_PASS=keepme/' "$TMP/ha.env"; chmod 644 "$TMP/ha.env"
-  ( . "$INSTALL_HA"; DRY_RUN=0; HA_ENV_FILE="$TMP/ha.env"; SITE=local; HA_DIR_OVERRIDE=/srv/x/ha; ha_env_write )
-  grep -q '^MT_PASS=keepme' "$TMP/ha.env"
-  grep -q '^HA_DIR=/srv/x/ha$' "$TMP/ha.env"
-  assert_eq "$(grep -c '^HA_DIR=' "$TMP/ha.env")" 1
-  assert_eq "$(stat -c %a "$TMP/ha.env")" 600
+  sed -i 's/^MT_PASS=.*/MT_PASS=keepme/' "$E"; chmod 644 "$E"
+  ( . "$INSTALL_HA"; DRY_RUN=0; SITE=local; HA_DIR_OVERRIDE=/srv/x/ha; ha_env_write )
+  grep -q '^MT_PASS=keepme' "$E"
+  grep -q '^HA_DIR=/srv/x/ha$' "$E"
+  assert_eq "$(grep -c '^HA_DIR=' "$E")" 1
+  assert_eq "$(stat -c %a "$E")" 600
 }
 test_install_sets_compose_env_idempotently() {
-  printf 'FOO=1\nHA_DIR=/old\nBAR=2\n' > "$TMP/c.env"
-  ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$TMP/c.env" HA_DIR /data/golden_billing/ha; set_env_var "$TMP/c.env" HA_DIR /data/golden_billing/ha )
-  assert_eq "$(grep -c '^HA_DIR=' "$TMP/c.env")" 1
-  grep -q '^HA_DIR=/data/golden_billing/ha$' "$TMP/c.env"
-  grep -q '^FOO=1$' "$TMP/c.env"; grep -q '^BAR=2$' "$TMP/c.env"
-  : > "$TMP/n.env"
-  ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$TMP/n.env" HA_DIR /x )
-  assert_eq "$(cat "$TMP/n.env")" "HA_DIR=/x"
+  mkdir -p "$HA_INSTALL_ROOT"; C="$HA_INSTALL_ROOT/c.env"; N="$HA_INSTALL_ROOT/n.env"
+  printf 'FOO=1\nHA_DIR=/old\nBAR=2\n' > "$C"
+  ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$C" HA_DIR /data/golden_billing/ha; set_env_var "$C" HA_DIR /data/golden_billing/ha )
+  assert_eq "$(grep -c '^HA_DIR=' "$C")" 1
+  grep -q '^HA_DIR=/data/golden_billing/ha$' "$C"
+  grep -q '^FOO=1$' "$C"; grep -q '^BAR=2$' "$C"
+  : > "$N"
+  ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$N" HA_DIR /x )
+  assert_eq "$(cat "$N")" "HA_DIR=/x"
   out="$(_inst --site local)"
   assert_contains "$out" "HA_DIR=/data/golden_billing/ha"
 }
@@ -293,6 +326,75 @@ test_install_never_touches_the_host() {
   [ -x "$HA_INSTALL_ROOT/opt/golden-ha/deploy/ha/ha-state.sh" ]
   assert_eq "$(stat -c %a "$HA_INSTALL_ROOT/etc/golden-ha/ha.env")" 600
   [ -f "$HA_INSTALL_ROOT/etc/nginx/golden-standby.conf" ]
+  [ -f "$HA_INSTALL_ROOT/opt/golden-ha/deploy/lib/common.sh" ]
   grep -q 'PathChanged=/data/golden_billing/ha/ha-request.json' "$HA_INSTALL_ROOT/etc/systemd/system/golden-ha-agent.path"
   assert_eq "$(_host_snapshot)" "$before"
+}
+
+# ---- hard guards ---------------------------------------------------------------------------------
+test_install_rootless_call_in_test_context_dies_before_any_write() {
+  before="$(_host_snapshot)"
+  rc=0; ( . "$INSTALL_HA"; DRY_RUN=0; HA_INSTALL_ROOT=""; SITE=local; ha_paths; ha_env_write ) >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  rc=0; ( . "$INSTALL_HA"; DRY_RUN=0; HA_INSTALL_ROOT=""; SITE=local; ha_paths; set_env_var /etc/golden-ha-x.env K V ) >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  assert_eq "$(_host_snapshot)" "$before"
+  [ ! -e /etc/golden-ha-x.env ]
+  # and the whole script, not only its functions
+  rc=0; HA_INSTALL_ROOT="" bash "$INSTALL_HA" --site local >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]
+  assert_eq "$(_host_snapshot)" "$before"
+}
+test_install_refuses_targets_outside_the_staging_root() {
+  mkdir -p "$HA_INSTALL_ROOT"
+  rc=0; ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$TMP/outside.env" K V ) >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]; [ ! -e "$TMP/outside.env" ]
+  rc=0; HA_COMPOSE_ENV="$TMP/outside.env" bash "$INSTALL_HA" --site local >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]; [ ! -e "$TMP/outside.env" ]
+  rc=0; ( . "$INSTALL_HA"; DRY_RUN=0; echo x | write_file "$TMP/outside.txt" 644 ) >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ]; [ ! -e "$TMP/outside.txt" ]
+}
+test_install_real_run_requires_root_and_prints_targets() {
+  # ha_preflight only checks and prints: safe to call directly with a faked id
+  rc=0; out="$( . "$INSTALL_HA"; DRY_RUN=0; R=""; SITE=vps; ha_paths; R=""; id() { echo 1000; }; ha_preflight 2>&1 )" || rc=$?
+  [ "$rc" -ne 0 ]; assert_contains "$out" "must run as root"
+  out="$( . "$INSTALL_HA"; DRY_RUN=0; SITE=vps; HA_INSTALL_ROOT=""; ha_paths; id() { echo 0; }; ha_preflight 2>&1 )"
+  assert_contains "$out" "REAL install on this host"
+  assert_contains "$out" "/opt/golden-ha"; assert_contains "$out" "/etc/golden-ha"; assert_contains "$out" "/var/lib/golden-ha"
+}
+
+# ---- the old root-crontab ovpn-health line is replaced, not duplicated ------------------------------
+_cron_stub() { # content of the fake root crontab
+  printf '%s\n' "$1" > "$TMP/crontab.txt"
+  printf '#!/usr/bin/env bash\nif [ "$1" = -l ]; then cat "$TMP/crontab.txt"; else cat > "$TMP/crontab.txt"; fi\n' > "$TMP/bin-crontab"
+  chmod +x "$TMP/bin-crontab"; export HA_CRONTAB="$TMP/bin-crontab"
+}
+_OLD='*/2 * * * * /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /usr/local/sbin/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1'
+test_install_replaces_old_root_crontab_ovpn_line_once() {
+  _cron_stub "$(printf '0 3 * * * /usr/local/bin/other.sh\n%s\n5 5 * * * /bin/true' "$_OLD")"
+  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  [ "$(grep -c '^[^#].*ovpn-health.sh' "$TMP/crontab.txt")" = 0 ]
+  [ "$(grep -c '^# replaced by /etc/cron.d/golden-ha: .*ovpn-health.sh' "$TMP/crontab.txt")" = 1 ]
+  grep -q 'other.sh' "$TMP/crontab.txt"; grep -q '/bin/true' "$TMP/crontab.txt"
+  # the cron.d entry keeps flock, timeout 90 and the log name
+  c="$(cat "$HA_INSTALL_ROOT/etc/cron.d/golden-ha")"
+  assert_contains "$c" "flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /opt/golden-ha/deploy/ha/ovpn-health.sh >> /var/log/ovpn_health.log"
+  [ "$(grep -c 'ovpn-health.sh' "$HA_INSTALL_ROOT/etc/cron.d/golden-ha")" = 1 ]
+}
+test_install_ovpn_cron_replacement_is_idempotent() {
+  _cron_stub "$_OLD"
+  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  cp "$TMP/crontab.txt" "$TMP/after1"
+  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  cmp "$TMP/crontab.txt" "$TMP/after1"
+  [ "$(grep -c 'replaced by' "$TMP/crontab.txt")" = 1 ]
+}
+test_install_dry_run_lists_the_crontab_replacement() {
+  out="$(_inst --site local)"
+  assert_contains "$out" "crontab: comment out the existing root-crontab ovpn-health.sh line"
+}
+test_install_staged_run_never_touches_real_crontab() {
+  unset HA_CRONTAB
+  out="$(bash "$INSTALL_HA" --site local 2>&1)"
+  assert_contains "$out" "root crontab not touched"
 }
