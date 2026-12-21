@@ -147,7 +147,7 @@ server has internet.
 | app / web (staff UI, expired page) | running | stopped | running |
 | queue / scheduler | running | stopped | running |
 | NMS + OLT tunnel | running | stopped | running |
-| Host crons (CPE correlate, ONT optical) | enabled | disabled | enabled |
+| `golden-jobs` (CPE correlate, ONT optical) + `ovpn-health` cron | enabled | disabled | enabled |
 
 ### 3. Database replication (Local → VPS)
 
@@ -236,7 +236,7 @@ accounting straight to the now-writable local database. Switching modes = pointi
    1. Drain the accounting buffer into the replica's own database once replication is stopped
       (`STOP SLAVE; RESET SLAVE ALL`, then `read_only=OFF`).
    2. Switch the `golden` site to direct mode.
-   3. Start Golden app, web, queue, scheduler, NMS (with `olt.ovpn`) on the VPS; enable host crons.
+   3. Start Golden app, web, queue, scheduler, NMS (with `olt.ovpn`) on the VPS; start `golden-jobs`; enable the `ovpn-health` cron (§9a.3).
    4. On the MikroTik: move the VPS entry to the top of `/radius`; set the static DNS entry
       `golden-disabled…` to `169.58.174.21`. `golden.nepalairlink.com` (on the VPS) switches from the
       standby page to the full app.
@@ -285,7 +285,7 @@ Started by an admin with the **Switch to Local server** button (6e); carried out
 
 | Step | Action | VPS state |
 |---|---|---|
-| 1 | Staff UI on the VPS into maintenance mode ("Switching servers, back in a few minutes"); queue, scheduler, NMS and host crons stopped | UI closed, jobs off |
+| 1 | Staff UI on the VPS into maintenance mode ("Switching servers, back in a few minutes"); queue, scheduler, NMS, `golden-jobs` and the `ovpn-health` cron stopped | UI closed, jobs off |
 | 2 | VPS `golden` site to **buffered mode** pointing at the Local server: logins continue from the VPS database, accounting goes to the detail file | no RADIUS writes to the DB |
 | 3 | VPS MariaDB `read_only=ON` | **nothing writable** |
 | 4 | Wait until the Local standby has applied every change (GTID equal, lag 0; timeout 5 min) | read-only |
@@ -373,7 +373,8 @@ about 60–90 min in the 01:00–04:00 NPT window. Until the go/no-go point the 
 user and a full router export; Docker on `/data` on the Local server; HA pieces built and deployed
 switched off (role guard, agent, watcher, replication config, HA page, expired page in the web
 container); shared FreeRADIUS rebuilt with both Golden site variants, VPS left in direct mode (test
-logins for all three tenants); check OLT reachability from the Local server; announce the freeze.
+logins for all three tenants); OLT VPN login for the Local server ready (§9a.4); `golden-jobs` image
+built (§9a.3); announce the freeze.
 
 **Phase 2 – rehearse (1–2 nights before):** dump the VPS database (~480 MB) and NAS list, restore on
 the Local server, time every step, start without jobs, compare row counts of the main tables, log in
@@ -384,15 +385,15 @@ through the tunnel URL, then wipe the copy.
 | Time | Step | Check |
 |---|---|---|
 | T−30 | Tunnel up, fresh off-site backup, MikroTik export, Local healthy, staff told | all green else postpone |
-| T+0 | Freeze: VPS staff UI maintenance; stop Golden queue/scheduler/NMS; disable CPE timer + optical cron on the VPS | no Golden jobs on VPS |
+| T+0 | Freeze: VPS staff UI maintenance; stop Golden queue/scheduler/NMS (its OLT tunnel goes down with it); disable CPE timer + cron, optical cron, `ovpn-health` cron on the VPS | no Golden jobs on VPS; VPS `tun0` gone |
 | T+5 | VPS Golden RADIUS → buffered, replay target = Local DB | test login OK; buffer grows; no new VPS `radacct` rows |
-| T+10 | Consistent dump (with GTID position) + NAS list, copied through the tunnel | checksums match |
+| T+10 | Consistent dump + NAS list (`export-golden-state.sh`), copied through the tunnel | checksums match |
 | T+20 | Local: replace DB with the dump; NAS list into Local RADIUS; trusted router address | restore clean |
 | T+35 | Start Local stack without jobs; compare row counts; staff UI via tunnel URL | counts match |
 | T+40 | **Go / no-go** (Local has taken no writes yet) | decision recorded |
 | T+42 | Enable buffer replay into the Local DB | buffer empty; open sessions match |
 | T+45 | MikroTik: Local RADIUS #1, VPS #2 (1.5 s); router LAN address in Local RADIUS; DNS `golden-disabled…` → 172.16.17.17; walled garden allows both | test login answered by Local; expired page loads |
-| T+50 | Start jobs on Local (queue, scheduler, NMS, CPE/optical) | scheduler ticks; OLTs up |
+| T+50 | Local: OLT VPN settings into `.env`; start jobs (`--profile jobs`: queue, scheduler, NMS with `olt.ovpn`, `golden-jobs`) | NMS `tun0` up; all OLTs ping; scheduler ticks; CPE run OK |
 | T+55 | Staff switch to `http://172.16.17.17` on the site network; VPS nginx `golden.nepalairlink.com` → standby page | staff UI works from the LAN; the domain shows the standby page |
 | T+60 | VPS DB becomes the replica (fresh Local dump, start replication, `read_only=ON`); stop Golden UI/web on VPS | lag 0 |
 | T+80 | Enable role guard (Local) and takeover watcher (VPS); end freeze | HA page: Local primary, VPS standby |
@@ -411,6 +412,92 @@ page; (c) and (d) in the 01:00–04:00 window.
 **Phase 5 – clean up after 7 quiet days:** remove the old expired-page vhost and the Golden CPE timer /
 optical cron from the VPS host; keep the VPN as admin fallback; prune old test images; update the
 in-app Deployment Guide (deploys via the tunnel).
+
+### 9a. Migration detail: RADIUS, database, schedulers, OLT VPN
+
+Facts measured 2026-12-21; every step below is part of the cutover table above.
+
+**1. RADIUS configuration**
+
+| Item | Where it lives today (VPS) | What happens in the migration |
+|---|---|---|
+| Customers, plans, `radcheck`/`radreply`, `nas_devices` | Golden database | Comes with the database restore (2). Nothing to copy by hand. |
+| NAS list `clients-golden.conf` (3 clients) | shared RADIUS volume, `/var/lib/airlink-radius/` | Exported by `deploy/export-golden-state.sh`, copied into the Local `radius_shared` volume at T+20. **Added:** a client for the MikroTik's LAN address (`172.16.17.1`, or whatever `src-address` it uses) with `virtual_server = golden` and its own new secret. |
+| Virtual server `golden` + `sql_golden` | shared FreeRADIUS on the VPS | Already in the Local image (`docker/freeradius`: `gen-tenant-site.sh` builds `golden` from `default`; `mods-enabled/sql_golden`). Compare with `freeradius-etc.tar.gz` from the export: no differences other than the DB host. |
+| Docker-network secret `RADIUS_DOCKER_NETWORKS_SECRET` | `.env` | Already in the Local `.env`. |
+| CoA / Disconnect target | `nas_devices.coa_host` = `182.93.80.178:3799` (SUBISU-BIJULE) and `111.119.46.2:3799` (NDS-BIJULE) | No change: both reachable from the Local server. MikroTik `/radius incoming` accepts the Local server's LAN address (it already accepts the VPS). |
+| MikroTik `/radius` | one entry → VPS | At T+45: Local first (LAN address, new secret, `timeout=1500ms`), VPS second (§4). Router export before and after. |
+| Expired page | VPS host nginx + `PORTAL_*` in `.env` | `PORTAL_SECRET` and `PORTAL_COMPANY_NAME` copied; `PORTAL_TRUSTED_PEERS` + `PORTAL_CLIENT_CIDRS` add the MikroTik LAN address; MikroTik DNS → `172.16.17.17` at T+45 (§4a). |
+| VPS RADIUS for Golden | direct mode | Buffered mode from T+5 (§5); it stays that way as the secondary. |
+
+Test at T+45 with a real test customer: login answered by Local (MikroTik `/radius monitor`), interim
+update appears in Local `radacct`, a disconnect from the staff UI drops the session.
+
+**2. Database restore**
+
+- Only one schema moves: `airlink_golden` (≈ 481 MB, 74 tables). `airlink_golden_legacy` doesn't
+  exist on the VPS, so there's nothing to copy. DB users `airlink` and `root` are created by the
+  Local MariaDB from `.env` (same passwords), and `healthcheck` comes from the image.
+- **Dump (T+10):** `export-golden-state.sh`, run after the freeze and once RADIUS is buffered, so nothing
+  writes after it; `mariadb-dump --single-transaction --routines --triggers --events` (the script as it is; no GTID
+  position needed here, because the replica is seeded later from a fresh Local dump at T+60). Also captures `clients-golden.conf` and the FreeRADIUS config.
+  `MANIFEST.txt` holds sha256 sums.
+- **Copy:** `rsync` over the tunnel (≈ 60–90 MB gzipped); check the sha256 on arrival.
+- **Restore (T+20):** stop Local `app`/`nms`/`radius`, drop and recreate the test `airlink_golden`
+  on the Local MariaDB (only test data today), load the dump (`deploy/lib/restore.sh`:
+  `--force-restore`, `.restore-in-progress` marker).
+- **Start (T+35):** the app container runs Laravel migrations (`RUN_MIGRATIONS=1`). They find
+  nothing to do, because the VPS runs the same image tag; **deploy the same tag to both servers
+  first**. NMS sees its `nms_schema_migrations` rows and runs nothing.
+- **Checks:** row counts of `pppoe_customers`, `radcheck`, `radreply`, `radacct`, `payments`,
+  `nas_devices`, `devices`, `olt_resellers` on both sides must be equal; the `MAX(radacctid)`
+  values must match; one customer opened in the UI on both servers must look the same.
+- **After go (T+42):** the buffered accounting from T+5 onwards replays into the Local DB, so
+  sessions that started during the freeze are not lost.
+
+**3. Schedulers and background jobs**
+
+| Job | Today (VPS) | After cutover |
+|---|---|---|
+| Laravel scheduler: `vouchers:sync-status`, `pppoe:sync-status`, `vouchers:settle-gb`, `radius:close-stale-sessions` (every 5 min), `radius:prune-accounting --apply` (03:30) | `scheduler` container | Local `scheduler` container (`--profile jobs`), started at T+50. **Never on two servers at once**: on the VPS it is stopped at T+0 and starts only on takeover. |
+| Queue worker | `queue` container | Same as the scheduler. |
+| NMS OLT polling | `airlink-nms-golden` | Local `nms` with the OLT tunnel (4). |
+| CPE ↔ serial correlation, every 5 min (`correlate_cpe_serials.py`) | host: systemd `cpe-correlate.timer` **and** a cron line, both running; `nsenter` into the NMS network to reach DB + OLTs | New `golden-jobs` container (5 min). The VPS timer and cron entry are disabled at T+0. |
+| ONT optical sync, hourly (`scripts/sync_ont_optical.py`) | host cron, same `nsenter` trick | `golden-jobs` container (hourly). VPS cron disabled at T+0. |
+| VPN watchdog, every 2 min (`ovpn-health.sh`: `tun0` check, OLT ping, MSS clamp, NMS restart, 30-min cooldown) | host cron | Copied to the Local host (`/usr/local/sbin`, needs only `docker`), pointed at the Local NMS container, cron every 2 min. VPS cron disabled at T+0, re-enabled on takeover. It pings all live OLTs: today it pings only `.3/.4/.5/.7`, while `.8` and `.11` are also up (`.9` Diktel is out of scope). |
+| Nightly DB backup | VPS cron 23:00, `backup-tenant-db.sh golden` → Google Drive | Unchanged on the VPS (it dumps the replica, §7). Added: Local nightly dump to `/data/backups/golden/`. |
+
+`golden-jobs`, my call: the Local server holds no source code, and the two Python scripts need
+`pymysql`, `cryptography` and `telnetlib` (removed in Python 3.13; the Local host has 3.14, and the
+NMS image has no Python). So they ship as a small image (`python:3.12-slim` + the two scripts + a
+schedule), with `network_mode: service:nms`. That gives the NMS network, including the DB and the
+OLT tunnel, with no `nsenter`. The VPS keeps the same image switched off, for takeovers. The
+takeover and fail-back steps (§6, §6c) start and stop it together with the scheduler and queue.
+
+**4. VPN to the OLTs**
+
+- Checked 2026-12-21: the Local server **cannot** reach the OLTs directly (`172.16.16.0/24` goes
+  via `172.16.17.1`, no ping replies), so the NMS needs `olt.ovpn` there too. The Local server **can**
+  reach the VPN server (Golden MikroTik `182.93.80.178:1194/tcp`) and has `/dev/net/tun`.
+  The compose file already gives NMS `NET_ADMIN`, `/dev/net/tun` and route `172.16.16.0/24`.
+- OLTs in the NMS: `172.16.16.3, .4, .5, .7, .8, .9, .11` (7; Diktel `.9` out of scope).
+- **Login:** the VPS NMS and this server's host tunnel already use **different** VPN logins and are up
+  at the same time. **Recommended:** a separate OVPN login for the Local server, made by the network
+  admin on the MikroTik. Then the VPS can bring its tunnel up on takeover without fighting the Local
+  one, and drills don't kick anyone off. Fallback: reuse the VPS NMS login; this works because the VPS
+  NMS is stopped at T+0, but on takeover the VPS gets the tunnel only if the Local one is down
+  (it is, when the Local server is dead).
+- **Files on the Local server:** `vpn/olt.ovpn` (already shipped by `ship-images.sh` into
+  `/data/golden_billing/vpn`); `.env` gets `NMS_VPN_CONFIG=/vpn/olt.ovpn`, `OPENVPN_USER`,
+  `OPENVPN_PASS`, `OPENVPN_KEY_PASS`, added by hand at T+50, never in git. `data-ciphers` must
+  include `AES-256-CBC` (the MikroTik needs it; OpenVPN 2.6 dropped it from the defaults).
+- **MSS clamp:** re-applied by `ovpn-health.sh` (see `deploy/vpn-mss-clamp/README.md`); without it
+  the large SNMP/Telnet replies from the OLTs stall.
+- **OLT access lists:** if any OLT only allows the current tunnel address (`172.19.20.49`) for
+  Telnet/SNMP, give the Local login a fixed address that is allowed, or add it to the list. Check
+  this with a read-only query in the rehearsal. **Never restart an OLT.**
+- **Check (T+50):** NMS `tun0` up, every live OLT pings, one optical-sync run and one CPE run succeed,
+  NMS dashboard shows the OLTs up.
 
 ### 10. VPS capacity
 
@@ -451,4 +538,4 @@ of a spare `182.93.80.176/29` address on the MikroTik, preferred, or `eno2`).
 - Host firewall rules on the Local server (1812/1813 from the MikroTik LAN address; 80 from the
   LAN/walled garden).
 - Alert channel for `golden-ha-watch`, the replication monitor and the role guard.
-- Whether the NMS on the Local server reaches the OLTs on the LAN (`172.16.16.0/24`) or needs `olt.ovpn`.
+- The `golden-jobs` image and its schedule format (cron in the container, or one loop per job).
