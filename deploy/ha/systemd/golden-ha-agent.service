@@ -1,0 +1,10 @@
+[Unit]
+Description=Golden HA host agent (planned fail-back and planned takeover)
+After=docker.service
+
+[Service]
+Type=oneshot
+# Longest run, a planned takeover: 30 s agent lock + 30 s guard lock + 300 s replica wait + 900 s
+# promote budget (+ polls). A fail-back needs about 10 minutes. Never cut a switch short.
+TimeoutStartSec=1800
+ExecStart=/opt/golden-ha/deploy/ha/ha-agent.sh

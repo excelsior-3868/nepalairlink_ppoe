@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch for Golden HA switch requests from the web UI
+
+[Path]
+# HA_DIR (default /var/lib/golden-ha). If ha.env sets another HA_DIR, the installer must render this
+# path to match. PathChanged also fires on the UI's atomic rename into place (IN_MOVED_TO).
+PathChanged=/var/lib/golden-ha/ha-request.json
+Unit=golden-ha-agent.service
+
+[Install]
+WantedBy=multi-user.target
