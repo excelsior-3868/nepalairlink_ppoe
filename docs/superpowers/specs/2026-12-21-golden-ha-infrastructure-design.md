@@ -385,7 +385,7 @@ through the tunnel URL, then wipe the copy.
 | Time | Step | Check |
 |---|---|---|
 | T−30 | Tunnel up, fresh off-site backup, MikroTik export, Local healthy, staff told | all green else postpone |
-| T+0 | Freeze: VPS staff UI maintenance; stop Golden queue/scheduler/NMS (its OLT tunnel goes down with it); disable CPE timer + cron, optical cron, `ovpn-health` cron on the VPS | no Golden jobs on VPS; VPS `tun0` gone |
+| T+0 | Freeze: VPS staff UI maintenance; stop Golden queue/scheduler/NMS (its OLT tunnel goes down with it); disable CPE cron, optical cron, `ovpn-health` cron on the VPS | no Golden jobs on VPS; VPS `tun0` gone |
 | T+5 | VPS Golden RADIUS → buffered, replay target = Local DB | test login OK; buffer grows; no new VPS `radacct` rows |
 | T+10 | Consistent dump + NAS list (`export-golden-state.sh`), copied through the tunnel | checksums match |
 | T+20 | Local: replace DB with the dump; NAS list into Local RADIUS; trusted router address | restore clean |
@@ -409,7 +409,7 @@ lag ≈ 0. Drills (a) stop Local RADIUS 10 min, (b) cut only the tunnel → no t
 Local → takeover ~4 min, power on → fence, orphan save, re-sync, standby, (d) switch back from the HA
 page; (c) and (d) in the 01:00–04:00 window.
 
-**Phase 5 – clean up after 7 quiet days:** remove the old expired-page vhost and the Golden CPE timer /
+**Phase 5 – clean up after 7 quiet days:** remove the old expired-page vhost and the Golden CPE /
 optical cron from the VPS host; keep the VPN as admin fallback; prune old test images; update the
 in-app Deployment Guide (deploys via the tunnel).
 
@@ -462,7 +462,7 @@ update appears in Local `radacct`, a disconnect from the staff UI drops the sess
 | Laravel scheduler: `vouchers:sync-status`, `pppoe:sync-status`, `vouchers:settle-gb`, `radius:close-stale-sessions` (every 5 min), `radius:prune-accounting --apply` (03:30) | `scheduler` container | Local `scheduler` container (`--profile jobs`), started at T+50. **Never on two servers at once**: on the VPS it is stopped at T+0 and starts only on takeover. |
 | Queue worker | `queue` container | Same as the scheduler. |
 | NMS OLT polling | `airlink-nms-golden` | Local `nms` with the OLT tunnel (4). |
-| CPE ↔ serial correlation, every 5 min (`correlate_cpe_serials.py`) | host: systemd `cpe-correlate.timer` **and** a cron line, both running; `nsenter` into the NMS network to reach DB + OLTs | New `golden-jobs` container (5 min). The VPS timer and cron entry are disabled at T+0. |
+| CPE ↔ serial correlation, every 5 min (`correlate_cpe_serials.py`) | host cron (`flock`, 240 s timeout; the duplicate systemd `cpe-correlate.timer` was disabled 2026-12-21); `nsenter` into the NMS network to reach DB + OLTs | New `golden-jobs` container (5 min). The VPS cron entry is disabled at T+0. |
 | ONT optical sync, hourly (`scripts/sync_ont_optical.py`) | host cron, same `nsenter` trick | `golden-jobs` container (hourly). VPS cron disabled at T+0. |
 | VPN watchdog, every 2 min (`ovpn-health.sh`: `tun0` check, OLT ping, MSS clamp, NMS restart, 30-min cooldown) | host cron | Copied to the Local host (`/usr/local/sbin`, needs only `docker`), pointed at the Local NMS container, cron every 2 min. VPS cron disabled at T+0, re-enabled on takeover. It pings all live OLTs: today it pings only `.3/.4/.5/.7`, while `.8` and `.11` are also up (`.9` Diktel is out of scope). |
 | Nightly DB backup | VPS cron 23:00, `backup-tenant-db.sh golden` → Google Drive | Unchanged on the VPS (it dumps the replica, §7). Added: Local nightly dump to `/data/backups/golden/`. |

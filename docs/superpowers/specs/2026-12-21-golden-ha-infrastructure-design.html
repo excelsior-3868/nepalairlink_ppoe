@@ -536,7 +536,7 @@ add service=ppp address=169.58.174.21 secret=&lt;vps-secret&gt; \
 <thead><tr><th>Time</th><th>Step</th><th>Check before moving on</th></tr></thead>
 <tbody>
 <tr><td>T−30</td><td>Final checks: tunnel up, fresh off-site backup of the VPS database, MikroTik config exported, Local stack healthy, staff told</td><td>All green, else postpone</td></tr>
-<tr><td>T+0</td><td><strong>Freeze.</strong> VPS staff UI into maintenance mode; stop Golden queue, scheduler and NMS on the VPS (its OLT tunnel goes down with it); disable the CPE timer and cron, the optical cron and the <code>ovpn-health</code> cron there</td><td>No Golden jobs on the VPS; its NMS tunnel is down</td></tr>
+<tr><td>T+0</td><td><strong>Freeze.</strong> VPS staff UI into maintenance mode; stop Golden queue, scheduler and NMS on the VPS (its OLT tunnel goes down with it); disable the CPE cron, the optical cron and the <code>ovpn-health</code> cron there</td><td>No Golden jobs on the VPS; its NMS tunnel is down</td></tr>
 <tr><td>T+5</td><td>VPS Golden RADIUS switched to <strong>buffered</strong>, its replay target set to the Local database. Logins continue from the VPS database; accounting now goes only to the buffer file</td><td>Test login succeeds; buffer file grows; no new rows in the VPS <code>radacct</code></td></tr>
 <tr><td>T+10</td><td>Dump the VPS database (one consistent snapshot) and the NAS list with <code>export-golden-state.sh</code>; copy through the tunnel</td><td>Dump checksum matches on both sides</td></tr>
 <tr><td>T+20</td><td>On the Local server: stop the test stack, replace its database with the dump, put the NAS list into the Local RADIUS, set the trusted router address</td><td>Restore finished with no errors</td></tr>
@@ -572,7 +572,7 @@ add service=ppp address=169.58.174.21 secret=&lt;vps-secret&gt; \
 <h3>Phase 5: clean up (after 7 quiet days)</h3>
 <ul class="tight">
 <li>Remove the old expired-page nginx vhost on the VPS (the page now lives in the web container).</li>
-<li>Remove the Golden CPE timer, the CPE and optical cron lines and the <code>ovpn-health</code> cron from the VPS host for good (a takeover starts the <code>golden-jobs</code> container and its own watchdog instead).</li>
+<li>Remove the CPE and optical cron lines and the <code>ovpn-health</code> cron from the VPS host for good (a takeover starts the <code>golden-jobs</code> container and its own watchdog instead).</li>
 <li>Keep the goldenhub VPN as the admin fallback; remove the old test images from the Local registry.</li>
 <li>Update the in-app Deployment Guide: deploys go through the tunnel, not the VPN.</li>
 </ul>
@@ -617,7 +617,7 @@ add service=ppp address=169.58.174.21 secret=&lt;vps-secret&gt; \
 <tr><td>Laravel scheduler: voucher and PPPoE status sync, GB settlement, closing stale sessions (every 5 min); accounting prune (03:30)</td><td>Scheduler container</td><td>Local scheduler container from T+50. <strong>Never on both servers at once:</strong> on the VPS it stops at T+0 and starts only on a takeover.</td></tr>
 <tr><td>Queue worker</td><td>Queue container</td><td>Same as the scheduler.</td></tr>
 <tr><td>NMS OLT polling</td><td>VPS NMS</td><td>Local NMS with the OLT tunnel (section 4 below).</td></tr>
-<tr><td>CPE serial matching, every 5 min</td><td>Host systemd timer <em>and</em> a cron line (both running); reach the DB and OLTs by entering the NMS network</td><td>New <code>golden-jobs</code> container. The VPS timer and cron line are disabled at T+0.</td></tr>
+<tr><td>CPE serial matching, every 5 min</td><td>Host cron (the duplicate systemd timer was disabled on 21 Dec 2026); reach the DB and OLTs by entering the NMS network</td><td>New <code>golden-jobs</code> container. The VPS cron line is disabled at T+0.</td></tr>
 <tr><td>ONT optical sync, hourly</td><td>Host cron, same trick</td><td><code>golden-jobs</code> container. The VPS cron is disabled at T+0.</td></tr>
 <tr><td>VPN watchdog, every 2 min (tunnel check, OLT ping, MSS clamp, NMS restart with 30-min cooldown)</td><td>Host cron</td><td>Copied to the Local host, aimed at the Local NMS. The VPS cron is disabled at T+0 and comes back on a takeover. Extended to ping every live OLT: today it pings .3, .4, .5 and .7 but not .8 and .11.</td></tr>
 <tr><td>Nightly DB backup to Google Drive</td><td>VPS cron, 23:00</td><td>Unchanged: it dumps the replica. Added: a nightly Local dump to <code>/data/backups/golden/</code>.</td></tr>
