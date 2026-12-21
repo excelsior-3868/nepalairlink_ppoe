@@ -36,11 +36,6 @@ TIMEOUT="${SEED_TIMEOUT:-600}"; POLL="${SEED_POLL:-5}"
 NEW_ROLE=standby; [ "$HA_SITE" = vps ] && NEW_ROLE=secondary
 
 DUMP_SH='exec mariadb-dump -h "$0" -P "$1" -uresync_golden --single-transaction --gtid --master-data=1 --routines --triggers --events --databases airlink_golden'
-sql_quote() { local s="${1//\\/\\\\}"; printf '%s' "${s//\'/\\\'}"; }
-change_master() { # $1 = password text to embed
-  printf "CHANGE MASTER TO MASTER_HOST='%s', MASTER_PORT=%s, MASTER_USER='repl_golden', MASTER_PASSWORD='%s', MASTER_USE_GTID=slave_pos, MASTER_SSL=1;" \
-    "$PEER_HOST" "$PEER_PORT" "$1"
-}
 
 if [ "$DRY" = 1 ]; then
   echo "+ ha_lock seed"
@@ -49,7 +44,7 @@ if [ "$DRY" = 1 ]; then
   echo "+ MYSQL_PWD=<resync_golden> docker exec -i -e MYSQL_PWD $DB_CONTAINER sh -c '$DUMP_SH' $PEER_HOST $PEER_PORT"
   echo "+   | { echo 'SET SESSION sql_log_bin=0;'; cat; } | docker exec -i $DB_CONTAINER mariadb -uroot (root password read inside the container)"
   echo "+ verify @@gtid_slave_pos equals the dump position"
-  echo "+ SQL (local, root): $(change_master '***') START SLAVE;"
+  echo "+ SQL (local, root): $(ha_change_master '***') START SLAVE;"
   echo "+ poll SHOW SLAVE STATUS every ${POLL}s up to ${TIMEOUT}s until both threads Yes and Seconds_Behind_Master=0"
   echo "+ ha_role_set $NEW_ROLE"
   exit 0
@@ -85,7 +80,7 @@ if [ -z "$pos" ]; then
   [ -z "$peerpos" ] || die "dump did not set gtid_slave_pos but the peer is at $peerpos"
 fi
 
-ha_sql "$(change_master "$(sql_quote "$REPL_GOLDEN_PASSWORD")") START SLAVE;" >/dev/null || die "CHANGE MASTER/START SLAVE failed"
+ha_sql "$(ha_change_master "$REPL_GOLDEN_PASSWORD") START SLAVE;" >/dev/null || die "CHANGE MASTER/START SLAVE failed"
 
 deadline=$(( $(date +%s) + TIMEOUT ))
 while :; do

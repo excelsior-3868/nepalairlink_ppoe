@@ -156,3 +156,35 @@ test_ha_peer_sql_has_wall_clock_timeout() {
   assert_eq "$(cat "$TMP/timeout.arg")" 5
   assert_eq "$(cat "$TMP/docker.stdin")" "select 1"
 }
+test_ha_change_master_quotes_password_and_uses_peer_endpoint() {
+  _ha_env
+  out="$(ha_change_master "a'b\\c")"
+  assert_eq "$out" "CHANGE MASTER TO MASTER_HOST='172.21.0.1', MASTER_PORT=3308, MASTER_USER='repl_golden', MASTER_PASSWORD='a\\'b\\\\c', MASTER_USE_GTID=slave_pos, MASTER_SSL=1;"
+  HA_SITE=vps
+  assert_contains "$(ha_change_master x)" "MASTER_HOST='172.30.0.1', MASTER_PORT=3307"
+}
+test_ha_unlock_releases_lock() {
+  _ha_env
+  ha_lock demo
+  if (flock -n 9) 9>"$HA_DIR/demo.lock"; then echo "    lock not held"; return 1; fi
+  ha_unlock demo
+  (flock -n 9) 9>"$HA_DIR/demo.lock" || { echo "    lock not released"; return 1; }
+  ha_unlock demo   # second unlock is harmless
+}
+test_ha_lock_wait_gives_up() {
+  _ha_env
+  exec 8>"$HA_DIR/demo.lock"; flock -n 8
+  rc=0; ( ha_lock_wait demo 0 ) || rc=$?
+  exec 8>&-
+  assert_eq "$rc" 1
+  ha_lock_wait demo 0
+}
+test_ha_peer_slave_status_keeps_column_names() {
+  _ha_env; use_stubs
+  ha_peer_slave_status >/dev/null
+  c="$(cat "$TMP/calls.log")"
+  assert_contains "$c" "-h 172.21.0.1 -P 3308 -uha_admin"
+  assert_not_contains "$c" " -N"
+  assert_contains "$(cat "$TMP/docker.stdin")" 'SHOW SLAVE STATUS\G'
+  assert_eq "$(cat "$TMP/docker.env")" "MYSQL_PWD=adminpw"
+}

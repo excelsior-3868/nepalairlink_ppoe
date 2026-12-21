@@ -52,11 +52,31 @@ ha_role_set() {
   echo "$1" > "$tmp" && mv "$tmp" "$HA_DIR/role"
 }
 
-# ha_lock <name>: non-blocking lock held for the life of the calling shell.
+# ha_lock <name>: non-blocking lock held for the life of the calling shell (or until ha_unlock).
 ha_lock() {
   local fd
   exec {fd}>"$HA_DIR/$1.lock" || return 1
   flock -n "$fd" || { exec {fd}>&-; return 1; }
+  printf -v "_HA_LOCK_FD_${1//[^A-Za-z0-9_]/_}" '%s' "$fd"
+}
+
+# ha_unlock <name>: release a lock taken by ha_lock in this shell; no-op when not held.
+ha_unlock() {
+  local v="_HA_LOCK_FD_${1//[^A-Za-z0-9_]/_}" fd
+  fd="${!v:-}"
+  [ -n "$fd" ] || return 0
+  exec {fd}>&-
+  unset "$v"
+}
+
+# ha_lock_wait <name> <seconds>: ha_lock, retried once a second for up to <seconds>.
+ha_lock_wait() {
+  local end=$((SECONDS + ${2:-0}))
+  while :; do
+    ha_lock "$1" && return 0
+    [ "$SECONDS" -ge "$end" ] && return 1
+    sleep 1
+  done
 }
 
 # ha_sql <sql>: run SQL as root on the local DB container. The SQL travels on stdin and the root
@@ -80,18 +100,36 @@ ha_peer_endpoint() {
   PEER_HOST="${PEER_DB_HOST:-$PEER_HOST}"; PEER_PORT="${PEER_DB_PORT:-$PEER_PORT}"
 }
 
-# ha_peer_sql <sql>: run SQL on the peer as ha_admin (password via MYSQL_PWD, SQL on stdin).
+# _ha_peer_mariadb <sql> [mariadb options]: SQL on stdin to the peer as ha_admin (password via MYSQL_PWD).
 # Hard wall-clock limit HA_PEER_TIMEOUT seconds (default 10), on top of mariadb's connect timeout.
-ha_peer_sql() {
+_ha_peer_mariadb() {
   [ -n "${HA_ADMIN_PASSWORD:-}" ] || { echo "ha: HA_ADMIN_PASSWORD is not set" >&2; return 1; }
-  local host port
+  local sql="$1" host port; shift
   ha_peer_endpoint
   host="$PEER_HOST"; port="$PEER_PORT"
-  printf '%s\n' "$1" | MYSQL_PWD="$HA_ADMIN_PASSWORD" timeout "${HA_PEER_TIMEOUT:-10}" docker exec -i -e MYSQL_PWD "$DB_CONTAINER" \
-    mariadb -h "$host" -P "$port" -uha_admin --connect-timeout=5 -N -B
+  printf '%s\n' "$sql" | MYSQL_PWD="$HA_ADMIN_PASSWORD" timeout "${HA_PEER_TIMEOUT:-10}" docker exec -i -e MYSQL_PWD "$DB_CONTAINER" \
+    mariadb -h "$host" -P "$port" -uha_admin --connect-timeout=5 "$@"
 }
 
+# ha_peer_sql <sql>: run SQL on the peer as ha_admin, tab-separated output without column names.
+ha_peer_sql() { _ha_peer_mariadb "$1" -N -B; }
+
+# ha_peer_slave_status: the peer's SHOW SLAVE STATUS\G as "Name: value" lines.
+ha_peer_slave_status() { _ha_peer_mariadb 'SHOW SLAVE STATUS\G'; }
+
 ha_peer_sql_nolog() { ha_peer_sql "SET SESSION sql_log_bin=0; $1"; }
+
+# ha_sql_quote <text>: escaped for use inside a single-quoted SQL string literal.
+ha_sql_quote() { local s="${1//\\/\\\\}"; printf '%s' "${s//\'/\\\'}"; }
+
+# ha_change_master <password>: CHANGE MASTER TO this site's peer endpoint (ha_peer_endpoint: from the VPS
+# 172.30.0.1:3307 = Local, from Local 172.21.0.1:3308 = VPS) as repl_golden, GTID slave_pos, TLS.
+# The password is embedded quoted: send the statement on stdin (ha_sql), never on argv.
+ha_change_master() {
+  ha_peer_endpoint
+  printf "CHANGE MASTER TO MASTER_HOST='%s', MASTER_PORT=%s, MASTER_USER='repl_golden', MASTER_PASSWORD='%s', MASTER_USE_GTID=slave_pos, MASTER_SSL=1;" \
+    "$PEER_HOST" "$PEER_PORT" "$(ha_sql_quote "$1")"
+}
 
 ha_compose() { docker compose --project-directory "$COMPOSE_DIR" "$@"; }
 
