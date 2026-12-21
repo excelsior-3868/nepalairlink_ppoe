@@ -1,0 +1,298 @@
+# Tests for deploy/ha/ha-state.sh (collector + standby page) and the finished install-ha.sh.
+. "$REPO_ROOT/deploy/tests/ha_fakes.sh"
+STATE="$REPO_ROOT/deploy/ha/ha-state.sh"
+
+# _state_setup <site> <role> [mt-first]: fakes, env, a stub systemctl, a recording peer launcher, standby dir.
+_state_setup() {
+  _fakes_install "${3:-local}"; _ha_test_env "$1" "$2"
+  export HA_STANDBY_DIR="$TMP/standby" HA_PEER_LAUNCH="$TMP/bin/fake-launch" HA_PEER_TIMEOUT=5
+  mkdir -p "$HA_STANDBY_DIR"
+  printf '#!/usr/bin/env bash\necho launched >> "$TMP/launch.log"\n' > "$TMP/bin/fake-launch"
+  printf '#!/usr/bin/env bash\n[ "$1" = is-active ] && [ -e "$TMP/peer-unit-active" ] && exit 0\nexit 3\n' > "$TMP/bin/systemctl"
+  chmod +x "$TMP/bin/fake-launch" "$TMP/bin/systemctl"
+  : > "$TMP/db.rules"
+}
+_state_peer_ok() { _rule db.rules '*' 'peer-sql*SELECT role*' 0 "$1"; }
+_state_json() { python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))[sys.argv[2]]))' "$HA_DIR/ha-state.json" "$1"; }
+
+test_state_json_has_all_keys() {
+  _state_setup local primary local
+  _state_peer_ok secondary
+  _rule db.rules '*' 'local-sql*updated_at*' 0 '1766300000'
+  _rule db.rules '*' 'peer-sql*takeovers*' 0 '1766000000\tauto'
+  _rule db.rules '*' 'peer-sql*orphans*' 0 'a.sql\t-\nb.sql\t+admin'
+  _rule db.rules '*' 'local-sql: SHOW SLAVE*' 0 "$(printf ' Slave_IO_Running: Yes\\n Slave_SQL_Running: Yes\\n Seconds_Behind_Master: 4')"
+  bash "$STATE" </dev/null
+  python3 -c '
+import json,sys
+d=json.load(open(sys.argv[1]))
+for k in "site role peer_role primary since replication tunnel_up mikrotik last_takeover orphans generated_at".split():
+    assert k in d, k
+assert d["site"]=="local" and d["role"]=="primary" and d["peer_role"]=="secondary"
+assert d["primary"]=="local" and d["tunnel_up"] is True
+assert d["mikrotik"]=={"reachable":True,"radius_order":["local","vps"]}, d["mikrotik"]
+assert d["last_takeover"]["reason"]=="auto" and d["last_takeover"]["at"].endswith("Z")
+assert d["orphans"]==[{"name":"a.sql","reviewed_by":None},{"name":"b.sql","reviewed_by":"admin"}], d["orphans"]
+assert d["since"].endswith("Z")
+' "$HA_DIR/ha-state.json"
+}
+test_state_replication_filled_on_secondary() {
+  _state_setup vps secondary local
+  _state_peer_ok primary
+  _rule db.rules '*' 'local-sql: SHOW SLAVE*' 0 "$(printf ' Slave_IO_Running: Yes\\n Slave_SQL_Running: Yes\\n Seconds_Behind_Master: 7')"
+  bash "$STATE" </dev/null
+  assert_eq "$(_state_json replication)" '{"lag_s": 7, "io": "Yes", "sql": "Yes"}'
+  assert_eq "$(_state_json primary)" '"local"'
+}
+test_state_peer_unknown_when_tunnel_down() {
+  _state_setup local primary local
+  _rule db.rules '*' 'peer-sql*' 1
+  _rule db.rules '*' 'local-sql*updated_at*' 0 '1766300000'
+  bash "$STATE" </dev/null
+  assert_eq "$(_state_json peer_role)" '"unknown"'
+  assert_eq "$(_state_json tunnel_up)" false
+  assert_eq "$(_state_json role)" '"primary"'
+  assert_eq "$(_state_json primary)" '"local"'
+  assert_eq "$(_state_json orphans)" '[]'
+  assert_eq "$(_state_json last_takeover)" null
+  assert_eq "$(_state_json mikrotik)" '{"reachable": true, "radius_order": ["local", "vps"]}'
+}
+test_state_primary_unknown_when_order_and_roles_disagree() {
+  _state_setup local primary vps      # MikroTik says vps first, this node thinks it is primary
+  _state_peer_ok secondary
+  bash "$STATE" </dev/null
+  assert_eq "$(_state_json primary)" '"unknown"'
+}
+test_state_mikrotik_down() {
+  _state_setup local primary local
+  _state_peer_ok secondary; touch "$TMP/mt.down"
+  bash "$STATE" </dev/null
+  assert_eq "$(_state_json mikrotik)" '{"reachable": false, "radius_order": []}'
+  assert_eq "$(_state_json primary)" '"unknown"'
+}
+test_state_never_writes_db_or_alerts() {
+  _state_setup local primary local; _state_peer_ok secondary
+  bash "$STATE" </dev/null
+  ! grep -Eiq 'insert|update |delete|alter|set global|read_only|start slave|stop slave' "$TMP/order.log"
+  [ ! -s "$HA_DIR/ha-alerts.log" ]
+}
+test_state_write_is_atomic_and_group_readable() {
+  _state_setup local primary local; _state_peer_ok secondary
+  echo '{"old":true}' > "$HA_DIR/ha-state.json"
+  bash "$STATE" </dev/null
+  ! ls "$HA_DIR" | grep -q 'tmp'
+  assert_eq "$(stat -c %a "$HA_DIR/ha-state.json")" 640
+  grep -q 'mv ' "$STATE"
+  ! grep -Eq '> *"?\$HA_DIR/ha-state.json"?($| )' "$STATE"
+}
+test_state_renders_standby_page_on_vps_only() {
+  _state_setup vps secondary vps; _state_peer_ok primary
+  _rule db.rules '*' 'local-sql: SHOW SLAVE*' 0 "$(printf ' Slave_IO_Running: Yes\\n Slave_SQL_Running: Yes\\n Seconds_Behind_Master: 9')"
+  bash "$STATE" </dev/null
+  page="$(cat "$HA_STANDBY_DIR/index.html")"
+  assert_contains "$page" "Golden is running on the Local server: open http://172.16.17.17 from the office network"
+  assert_contains "$page" "9 s"
+  assert_not_contains "$page" "@"
+  assert_not_contains "$page" "src="
+  rm -rf "$HA_STANDBY_DIR"; mkdir -p "$HA_STANDBY_DIR"
+  _state_setup local primary local; _state_peer_ok secondary
+  bash "$STATE" </dev/null
+  [ ! -e "$HA_STANDBY_DIR/index.html" ]
+}
+test_state_standby_page_escapes_html() {
+  _state_setup vps secondary vps; _state_peer_ok primary
+  _rule db.rules '*' 'local-sql: SHOW SLAVE*' 0 "$(printf ' Slave_IO_Running: <script>alert(1)</script>\\n Slave_SQL_Running: Yes\\n Seconds_Behind_Master: 9')"
+  bash "$STATE" </dev/null
+  page="$(cat "$HA_STANDBY_DIR/index.html")"
+  assert_not_contains "$page" "<script>"
+  assert_contains "$page" "&lt;script&gt;"
+  ! ls "$HA_STANDBY_DIR" | grep -q tmp
+}
+test_state_standby_page_without_replication_data() {
+  _state_setup vps secondary vps; _state_peer_ok primary
+  bash "$STATE" </dev/null
+  assert_contains "$(cat "$HA_STANDBY_DIR/index.html")" "unknown"
+}
+test_state_launches_peer_requests_unless_unit_active() {
+  _state_setup local primary local; _state_peer_ok secondary
+  bash "$STATE" </dev/null
+  assert_eq "$(cat "$TMP/launch.log")" launched
+  rm "$TMP/launch.log"; touch "$TMP/peer-unit-active"
+  bash "$STATE" </dev/null
+  [ ! -e "$TMP/launch.log" ]
+  [ -f "$HA_DIR/ha-state.json" ]
+}
+test_state_default_launch_is_systemd_run_no_block() {
+  grep -qF 'systemd-run --no-block --unit=golden-ha-peer' "$STATE"
+  grep -qF -- '--peer-requests' "$STATE"
+}
+test_state_skips_when_locked() {
+  _state_setup local primary local; _state_peer_ok secondary
+  ( . "$REPO_ROOT/deploy/ha/lib/ha.sh"; ha_lock ha-state; bash "$STATE" </dev/null )
+  [ ! -e "$HA_DIR/ha-state.json" ]
+}
+test_state_bounded_peer_timeout() {
+  grep -q 'HA_PEER_TIMEOUT=5' "$STATE"
+}
+test_mt_radius_order_lists_ppp_entries() {
+  _mt_setup
+  echo '[{".id":"*9","address":"1.1.1.1","service":"hotspot"},{".id":"*1","address":"169.58.174.21","service":"ppp"},{".id":"*2","address":"172.16.17.17","service":"ppp"},{".id":"*3","address":"10.9.9.9","service":"ppp"}]' > "$TMP/stub.curl.out"
+  assert_eq "$(mt_radius_order)" "vps local other"
+}
+test_mt_radius_order_unreachable() {
+  _mt_setup; echo 28 > "$TMP/stub.curl.rc"
+  rc=0; mt_radius_order >/dev/null || rc=$?
+  assert_eq "$rc" 2
+}
+
+# ---- installer -------------------------------------------------------------------------------
+_inst() { bash "$INSTALL_HA" --dry-run "$@" 2>&1; }
+
+test_install_dry_run_lists_all_units_for_site() {
+  out="$(_inst --site local)"
+  for u in golden-link golden-role-guard.timer golden-repl-monitor.timer golden-ha-agent.path golden-ha-agent.service \
+           golden-ha-state.timer golden-ha-state.service; do
+    assert_contains "$out" "$u"
+  done
+  assert_contains "$out" "enable --now golden-role-guard.timer"
+  assert_contains "$out" "enable --now golden-repl-monitor.timer"
+  assert_contains "$out" "enable --now golden-ha-agent.path"
+  assert_contains "$out" "enable --now golden-ha-state.timer"
+  assert_not_contains "$out" "golden-ha-watch"
+  assert_not_contains "$out" "golden-standby"
+  assert_not_contains "$out" "nginx"
+  out="$(_inst --site vps)"
+  for u in golden-link golden-role-guard.timer golden-repl-monitor.timer golden-ha-agent.path golden-ha-state.timer \
+           golden-ha-watch.timer golden-ha-watch.service; do
+    assert_contains "$out" "$u"
+  done
+  assert_contains "$out" "enable --now golden-ha-watch.timer"
+  assert_contains "$out" "/var/www/golden-standby"
+  assert_contains "$out" "nginx-golden-standby.conf"
+  assert_not_contains "$out" "reload nginx"
+  assert_not_contains "$out" "nginx -s"
+  assert_not_contains "$out" "restart nginx"
+}
+test_install_copies_whole_ha_tree() {
+  out="$(_inst --site local)"
+  assert_contains "$out" "/opt/golden-ha/deploy/ha"
+  assert_contains "$out" "cp -a"
+}
+test_install_cron_logrotate_and_ha_dir() {
+  out="$(_inst --site local)"
+  assert_contains "$out" "/etc/cron.d/golden-ha"
+  assert_contains "$out" "/etc/logrotate.d/golden-freeradius"
+  assert_contains "$out" "/etc/logrotate.d/golden-ha"
+  assert_contains "$out" "/data/golden_billing/ha"
+  assert_contains "$out" "www-data"
+  out="$(_inst --site vps)"
+  assert_contains "$out" "/var/lib/golden-ha"
+  assert_not_contains "$out" "/data/golden_billing/ha"
+}
+test_install_ha_dir_is_overridable() {
+  out="$(HA_DIR_OVERRIDE=/srv/x/ha _inst --site local)"
+  assert_contains "$out" "/srv/x/ha"
+  assert_not_contains "$out" "/data/golden_billing/ha"
+}
+test_install_renders_cron() {
+  out="$(bash "$INSTALL_HA" --site local --render cron)"
+  assert_contains "$out" "*/2 * * * * root /opt/golden-ha/deploy/ha/ovpn-health.sh"
+  assert_contains "$out" "/opt/golden-ha/deploy/ha/radacct-retention.sh"
+  assert_contains "$out" "SHELL=/bin/bash"
+}
+test_install_renders_agent_path_with_ha_dir() {
+  out="$(bash "$INSTALL_HA" --site local --render agent-path)"
+  assert_contains "$out" "PathChanged=/data/golden_billing/ha/ha-request.json"
+  assert_not_contains "$out" "/var/lib/golden-ha"
+  out="$(bash "$INSTALL_HA" --site vps --render agent-path)"
+  assert_contains "$out" "PathChanged=/var/lib/golden-ha/ha-request.json"
+  out="$(HA_DIR_OVERRIDE=/srv/x/ha bash "$INSTALL_HA" --site vps --render agent-path)"
+  assert_contains "$out" "PathChanged=/srv/x/ha/ha-request.json"
+}
+test_install_ha_env_example_is_placeholder_only() {
+  ex="$REPO_ROOT/deploy/ha/ha.env.example"
+  for k in HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER MT_URL MT_USER MT_PASS MT_PINNED_KEY \
+           HA_ADMIN_PASSWORD REPL_GOLDEN_PASSWORD RESYNC_GOLDEN_PASSWORD HA_ALERT_WEBHOOK; do
+    grep -q "^$k=" "$ex" || { echo "missing $k"; return 1; }
+  done
+  grep -q '^HA_SITE=@HA_SITE@' "$ex"
+  grep -q '^HA_DIR=@HA_DIR@' "$ex"
+  grep -q '^MT_PASS=@' "$ex"
+}
+test_install_renders_ha_env_for_site() {
+  out="$(bash "$INSTALL_HA" --site vps --render ha-env)"
+  assert_contains "$out" "HA_SITE=vps"
+  assert_contains "$out" "HA_DIR=/var/lib/golden-ha"
+  assert_not_contains "$out" "@HA_SITE@"; assert_not_contains "$out" "@HA_DIR@"
+}
+test_install_ha_env_is_mode_600() {
+  out="$(_inst --site local)"
+  assert_contains "$out" "/etc/golden-ha/ha.env (mode 600)"
+  ( . "$INSTALL_HA"; DRY_RUN=0; HA_ENV_FILE="$TMP/ha.env"; SITE=local; ha_env_write )
+  assert_eq "$(stat -c %a "$TMP/ha.env")" 600
+  grep -q '^HA_DIR=/data/golden_billing/ha' "$TMP/ha.env"
+  # an existing file keeps its secrets, HA_DIR is updated in place, mode goes back to 600
+  sed -i 's/^MT_PASS=.*/MT_PASS=keepme/' "$TMP/ha.env"; chmod 644 "$TMP/ha.env"
+  ( . "$INSTALL_HA"; DRY_RUN=0; HA_ENV_FILE="$TMP/ha.env"; SITE=local; HA_DIR_OVERRIDE=/srv/x/ha; ha_env_write )
+  grep -q '^MT_PASS=keepme' "$TMP/ha.env"
+  grep -q '^HA_DIR=/srv/x/ha$' "$TMP/ha.env"
+  assert_eq "$(grep -c '^HA_DIR=' "$TMP/ha.env")" 1
+  assert_eq "$(stat -c %a "$TMP/ha.env")" 600
+}
+test_install_sets_compose_env_idempotently() {
+  printf 'FOO=1\nHA_DIR=/old\nBAR=2\n' > "$TMP/c.env"
+  ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$TMP/c.env" HA_DIR /data/golden_billing/ha; set_env_var "$TMP/c.env" HA_DIR /data/golden_billing/ha )
+  assert_eq "$(grep -c '^HA_DIR=' "$TMP/c.env")" 1
+  grep -q '^HA_DIR=/data/golden_billing/ha$' "$TMP/c.env"
+  grep -q '^FOO=1$' "$TMP/c.env"; grep -q '^BAR=2$' "$TMP/c.env"
+  : > "$TMP/n.env"
+  ( . "$INSTALL_HA"; DRY_RUN=0; set_env_var "$TMP/n.env" HA_DIR /x )
+  assert_eq "$(cat "$TMP/n.env")" "HA_DIR=/x"
+  out="$(_inst --site local)"
+  assert_contains "$out" "HA_DIR=/data/golden_billing/ha"
+}
+test_standby_nginx_snippet_matches_brief() {
+  f="$REPO_ROOT/deploy/ha/vps/nginx-golden-standby.conf"
+  grep -q 'proxy_intercept_errors on;' "$f"
+  grep -q 'error_page 502 503 504 = @standby;' "$f"
+  grep -q 'location @standby' "$f"
+  grep -q 'Cache-Control "no-store"' "$f"
+  grep -q 'default_type text/html;' "$f"
+  grep -q 'golden-standby' "$f"
+}
+test_ha_state_units() {
+  u="$REPO_ROOT/deploy/ha/systemd"
+  grep -q 'ExecStart=/opt/golden-ha/deploy/ha/ha-state.sh' "$u/golden-ha-state.service"
+  grep -q 'OnUnitActiveSec=30s' "$u/golden-ha-state.timer"
+}
+
+# ---- nothing outside $TMP: the installer must never touch the host it is tested on -------------
+_host_snapshot() {
+  ls -d /opt/golden-ha /etc/golden-ha /var/lib/golden-ha /var/www/golden-standby /data/golden_billing/ha \
+        /etc/cron.d/golden-ha /etc/logrotate.d/golden-ha /etc/nginx/golden-standby.conf \
+        /etc/systemd/system/golden-ha-* /etc/systemd/system/golden-link.service 2>/dev/null || true
+}
+test_install_tests_run_with_a_staging_root() {
+  [ -n "${HA_INSTALL_ROOT:-}" ]
+  case "$HA_INSTALL_ROOT" in "$TMP"/*) ;; *) echo "root not under TMP: $HA_INSTALL_ROOT"; return 1 ;; esac
+}
+test_install_never_touches_the_host() {
+  before="$(_host_snapshot)"
+  for site in local vps; do
+    bash "$INSTALL_HA" --site "$site" --dry-run >/dev/null 2>&1
+    bash "$INSTALL_HA" --site "$site" --render cron >/dev/null
+    HA_ENV=/nonexistent bash "$REPO_ROOT/deploy/ha/ha-state.sh" </dev/null >/dev/null 2>&1 || true
+  done
+  # real (non-dry-run) paths: argument errors must happen before any change, a staged install stays in $TMP
+  bash "$INSTALL_HA" --site vps --pubkey-file /dev/null >/dev/null 2>&1 || true
+  bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 >/dev/null 2>&1 || true
+  [ ! -e "$HA_INSTALL_ROOT/opt" ]            # validation died before install_tree copied anything
+  echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  [ -x "$HA_INSTALL_ROOT/opt/golden-ha/deploy/ha/ha-state.sh" ]
+  assert_eq "$(stat -c %a "$HA_INSTALL_ROOT/etc/golden-ha/ha.env")" 600
+  [ -f "$HA_INSTALL_ROOT/etc/nginx/golden-standby.conf" ]
+  grep -q 'PathChanged=/data/golden_billing/ha/ha-request.json' "$HA_INSTALL_ROOT/etc/systemd/system/golden-ha-agent.path"
+  assert_eq "$(_host_snapshot)" "$before"
+}

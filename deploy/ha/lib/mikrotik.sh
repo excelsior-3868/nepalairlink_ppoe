@@ -81,6 +81,25 @@ mt_radius_first() {
   esac
 }
 
+# mt_radius_order: the service=ppp entries in /radius order as "local vps other ..." (one word each);
+# exit 2 when unreachable or no ppp entry.
+mt_radius_order() {
+  local body rc=0 ppp line addr out=""
+  body="$(mt_call GET radius)" || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  ppp="$(_mt_ppp "$body")" || return 2
+  [ -n "$ppp" ] || return 2
+  while IFS= read -r line; do
+    addr="${line#* }"
+    case "$addr" in
+      "$LOCAL_IP") out="$out local" ;;
+      "$VPS_IP")   out="$out vps" ;;
+      *)           out="$out other" ;;
+    esac
+  done <<<"$ppp"
+  printf '%s\n' "${out# }"
+}
+
 # mt_radius_make_first <local|vps>: move that site's ppp entry to the top; idempotent, verified.
 mt_radius_make_first() {
   local want ip body rc=0 first_id target_id ppp payload

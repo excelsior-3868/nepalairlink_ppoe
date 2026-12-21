@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Golden HA state collector every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+
+[Install]
+WantedBy=timers.target

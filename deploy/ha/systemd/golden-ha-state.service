@@ -1,0 +1,9 @@
+[Unit]
+Description=Golden HA state collector (writes ha-state.json, VPS standby page, starts peer requests)
+After=docker.service
+
+[Service]
+Type=oneshot
+# Peer and MikroTik calls are bounded (5 s each); the peer-request agent is started detached.
+TimeoutStartSec=60
+ExecStart=/opt/golden-ha/deploy/ha/ha-state.sh

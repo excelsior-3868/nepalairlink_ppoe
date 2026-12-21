@@ -4,17 +4,53 @@
 #     VPS also needs: --egress-ip IP --pubkey-file FILE   (placeholders are printed in --dry-run)
 #     Local optional: --key-file FILE --known-hosts-file FILE
 #   --print-authorized-keys   print the rendered authorized_keys line and exit
+#   --render cron|agent-path|ha-env|logrotate   print that rendered file for --site and exit
+# Env overrides (tests, unusual layouts): HA_DIR_OVERRIDE (HA state dir), HA_COMPOSE_ENV (compose .env).
 set -euo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck disable=SC1091
 . "$HA_HERE/../lib/common.sh"
 
+# run: print under --dry-run; in a staged install (HA_INSTALL_ROOT) skip system-wide commands and drop
+# owner options of install (the users may not exist); otherwise execute.
+run() {
+  if [ "$DRY_RUN" = 1 ]; then echo "+ $*"; return 0; fi
+  if [ -n "$R" ]; then
+    case "$1" in
+      systemctl|ufw|useradd|chown|chgrp|sshd) echo "+ [staged: skipped] $*"; return 0 ;;
+      install)
+        local a=() skip=0 x
+        for x in "$@"; do
+          if [ "$skip" = 1 ]; then skip=0; continue; fi
+          case "$x" in -o|-g) skip=1 ;; *) a+=("$x") ;; esac
+        done
+        "${a[@]}"; return ;;
+    esac
+  fi
+  "$@"
+}
+
 SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0
-CONF_DIR=/etc/golden-ha
+# HA_INSTALL_ROOT stages the whole install under another directory (tests, rehearsals): every file path
+# below gets that prefix, and commands with system-wide effect (systemctl, ufw, useradd, chown, chgrp,
+# sshd) are skipped. Empty (default) = the real system. The tests always set it to a $TMP directory.
+# --dry-run writes nothing, so it lists the real paths (root ignored).
+DEST_REAL=/opt/golden-ha          # where the units and cron entries point at run time
+ha_paths() {
+  R="${HA_INSTALL_ROOT:-}"; R="${R%/}"
+  [ "$DRY_RUN" != 1 ] || R=""
+  CONF_DIR="$R/etc/golden-ha"
+  HA_ENV_FILE="$CONF_DIR/ha.env"
+  DEST="$R$DEST_REAL"
+  UNIT_DIR="$R/etc/systemd/system"
+  STANDBY_DIR="$R/var/www/golden-standby"
+}
+ha_paths
+RENDER=""
 
 ha_usage() {
   echo "Usage: install-ha.sh --site local|vps [--dry-run] [--egress-ip IP --pubkey-file FILE]" \
-       "[--key-file FILE] [--known-hosts-file FILE] [--print-authorized-keys]" >&2
+       "[--key-file FILE] [--known-hosts-file FILE] [--print-authorized-keys] [--render WHAT]" >&2
 }
 
 ha_parse_args() {
@@ -22,10 +58,11 @@ ha_parse_args() {
     case "$1" in
       --dry-run) DRY_RUN=1 ;;
       --print-authorized-keys) PRINT_AK=1 ;;
-      --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file)
+      --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file|--render)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in
           --site) SITE="$2" ;; --egress-ip) EGRESS_IP="$2" ;; --pubkey-file) PUBKEY_FILE="$2" ;;
+          --render) RENDER="$2" ;;
           --key-file) KEY_FILE="$2" ;; --known-hosts-file) KNOWN_HOSTS_FILE="$2" ;;
         esac
         shift ;;
@@ -70,7 +107,7 @@ if "/" not in v and not isinstance(ipaddress.ip_address(v),ipaddress.IPv4Address
 
 install_link_local() {
   run install -d -m 750 -o golden -g golden "$CONF_DIR"
-  run install -m 644 "$HA_HERE/systemd/golden-link.service" /etc/systemd/system/golden-link.service
+  run install -m 644 "$HA_HERE/systemd/golden-link.service" $UNIT_DIR/golden-link.service
   if [ -n "$KEY_FILE" ]; then
     run install -m 600 -o golden -g golden "$KEY_FILE" "$CONF_DIR/golden-link.key"
   else
@@ -87,20 +124,21 @@ install_link_local() {
 }
 
 install_link_vps() {
-  local ak; ak="$(render_authorized_keys)"
+  local ak="${AK_LINE:-}"; [ -n "$ak" ] || ak="$(render_authorized_keys)"
   id golden-link >/dev/null 2>&1 && [ "$DRY_RUN" != 1 ] || run useradd -r -m -s /usr/sbin/nologin golden-link
-  run install -d -m 700 -o golden-link -g golden-link /home/golden-link/.ssh
+  run install -d -m 700 -o golden-link -g golden-link $R/home/golden-link/.ssh
   if [ "$DRY_RUN" = 1 ]; then echo "+ authorized_keys line: $ak"; fi
-  printf '%s\n' "$ak" | write_file /home/golden-link/.ssh/authorized_keys 600
-  run chown golden-link:golden-link /home/golden-link/.ssh/authorized_keys
-  local snip=/etc/ssh/sshd_config.d/golden-link.conf
+  printf '%s\n' "$ak" | write_file $R/home/golden-link/.ssh/authorized_keys 600
+  run chown golden-link:golden-link $R/home/golden-link/.ssh/authorized_keys
+  local snip="$R/etc/ssh/sshd_config.d/golden-link.conf"
   if [ "$DRY_RUN" = 1 ]; then echo "+ [ -e $snip ] && cp -p $snip $snip.bak"
   elif [ -e "$snip" ]; then cp -p "$snip" "$snip.bak"; fi
   run install -m 644 "$HA_HERE/vps/sshd-golden-link.conf" "$snip"
   if [ "$DRY_RUN" = 1 ]; then
     echo "+ sshd -t || { restore previous $snip (or remove it); die; }"
   else
-    if ! sshd -t; then
+    if [ -n "$R" ]; then :
+    elif ! sshd -t; then
       if [ -e "$snip.bak" ]; then mv -f "$snip.bak" "$snip"; else rm -f "$snip"; fi
       die "sshd -t failed: golden-link.conf rolled back"
     fi
@@ -111,27 +149,166 @@ install_link_vps() {
   if [ "$DRY_RUN" = 1 ]; then
     echo "+ sshd -T -C user=golden-link,host=x,addr=$ipbase | grep -qi 'permitlisten 172.30.0.1:3307'"
   else
-    sshd -T -C "user=golden-link,host=x,addr=$ipbase" | grep -qi 'permitlisten 172.30.0.1:3307' \
+    [ -n "$R" ] || sshd -T -C "user=golden-link,host=x,addr=$ipbase" | grep -qi 'permitlisten 172.30.0.1:3307' \
       || die "sshd_config does not Include sshd_config.d"
   fi
   run ufw allow from 172.30.0.0/16 to 172.30.0.1 port 3307 proto tcp
 }
 
 install_repl_monitor() {
-  run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.service" /etc/systemd/system/golden-repl-monitor.service
-  run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.timer" /etc/systemd/system/golden-repl-monitor.timer
+  run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.service" $UNIT_DIR/golden-repl-monitor.service
+  run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.timer" $UNIT_DIR/golden-repl-monitor.timer
   run systemctl daemon-reload
   run systemctl enable --now golden-repl-monitor.timer
 }
 
+# ---- HA state dir, env file, units, cron, logrotate, standby page ----------------------------------
+
+ha_dir_for_site() {
+  if [ -n "${HA_DIR_OVERRIDE:-}" ]; then echo "$HA_DIR_OVERRIDE"; return; fi
+  case "$SITE" in local) echo /data/golden_billing/ha ;; vps) echo /var/lib/golden-ha ;; *) return 1 ;; esac
+}
+
+# set_env_var <file> <KEY> <value>: set KEY=value, replacing an existing line, else appending. Idempotent.
+set_env_var() {
+  local file="$1" key="$2" val="$3" tmp
+  if [ "$DRY_RUN" = 1 ]; then echo "+ set $key=$val in $file"; return 0; fi
+  tmp="$(umask 077; mktemp "$file.XXXXXX")"
+  K="$key" V="$val" awk 'BEGIN{k=ENVIRON["K"]; v=ENVIRON["V"]}
+    index($0,k"=")==1 { if(!d){print k"="v; d=1}; next }
+    { print }
+    END { if(!d) print k"="v }' "$file" > "$tmp" 2>/dev/null || awk -v k="$key" -v v="$val" 'BEGIN{print k"="v}' > "$tmp"
+  cat "$tmp" > "$file"; rm -f "$tmp"
+}
+
+render_ha_env() {
+  local line; line="$(cat "$HA_HERE/ha.env.example")"
+  line="${line//@HA_SITE@/$SITE}"
+  line="${line//@HA_DIR@/$(ha_dir_for_site)}"
+  line="${line//@COMPOSE_DIR@/$INSTALL_DIR}"
+  printf '%s\n' "$line"
+}
+
+# ha.env: rendered from ha.env.example when absent (placeholders for secrets). An existing file keeps its
+# secrets; only HA_SITE and HA_DIR are set in place. Always mode 600.
+ha_env_write() {
+  local dir; dir="$(ha_dir_for_site)"
+  run install -d -m 750 "$CONF_DIR"
+  if [ "$DRY_RUN" != 1 ] && [ -e "$HA_ENV_FILE" ]; then
+    set_env_var "$HA_ENV_FILE" HA_SITE "$SITE"
+    set_env_var "$HA_ENV_FILE" HA_DIR "$dir"
+    chmod 600 "$HA_ENV_FILE"
+  else
+    [ "$DRY_RUN" = 1 ] && echo "+ note: an existing $HA_ENV_FILE is kept (secrets untouched); only HA_SITE and HA_DIR=$dir are set in place"
+    render_ha_env | write_file "$HA_ENV_FILE" 600
+    [ "$DRY_RUN" = 1 ] || log "note: fill in the @...@ placeholders in $HA_ENV_FILE (MikroTik login, DB passwords)"
+  fi
+}
+
+render_agent_path() {
+  sed "s|^PathChanged=.*|PathChanged=$(ha_dir_for_site)/ha-request.json|" "$HA_HERE/systemd/golden-ha-agent.path"
+}
+
+render_cron() {
+  cat <<EOT
+# Golden HA host jobs (installed by deploy/ha/install-ha.sh).
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/2 * * * * root $DEST_REAL/deploy/ha/ovpn-health.sh >> /var/log/ovpn-health.log 2>&1
+30 4 * * * root $DEST_REAL/deploy/ha/radacct-retention.sh >> /var/log/radacct-retention.log 2>&1
+EOT
+}
+
+render_logrotate() {
+  local t; t="$(cat "$HA_HERE/logrotate/golden-ha")"
+  printf '%s\n' "${t//@HA_DIR@/$(ha_dir_for_site)}"
+}
+
+# install_unit <file> [enable]: copy a unit; "enable" also enables and starts it.
+install_unit() {
+  run install -m 644 "$HA_HERE/systemd/$1" "$UNIT_DIR/$1"
+}
+
+install_tree() {
+  if [ -n "$R" ]; then   # staged: the directories a real system already has
+    local d
+    for d in /etc/systemd/system /etc/cron.d /etc/logrotate.d /etc/nginx /etc/ssh/sshd_config.d /home/golden-link; do
+      run install -d -m 755 "$R$d"
+    done
+  fi
+  run install -d -m 755 "$DEST/deploy"
+  run install -d -m 755 "$DEST/deploy/ha"
+  # Running the installer from the installed copy: nothing to copy (cp would refuse the same file).
+  if [ "$HA_HERE" = "$DEST/deploy/ha" ]; then log "already running from $DEST/deploy/ha; not copying"
+  else run cp -a "$HA_HERE/." "$DEST/deploy/ha/"; fi
+}
+
+install_ha_dir() {
+  local dir; dir="$(ha_dir_for_site)"
+  # setgid + group www-data: files created later by the scripts stay readable by the app mount.
+  run install -d -m 2750 -o root -g www-data "$R$dir"
+  run chgrp -R www-data "$R$dir"
+  run chmod -R g+rX "$R$dir"
+  local cenv="${HA_COMPOSE_ENV:-$R$INSTALL_DIR/.env}"
+  [ -z "$R" ] || run install -d -m 755 "$(dirname "$cenv")"
+  set_env_var "$cenv" HA_DIR "$dir"
+}
+
+install_ha_core() {
+  install_unit golden-role-guard.service
+  install_unit golden-role-guard.timer
+  install_unit golden-ha-agent.service
+  render_agent_path | write_file "$UNIT_DIR/golden-ha-agent.path" 644
+  install_unit golden-ha-state.service
+  install_unit golden-ha-state.timer
+  render_cron | write_file "$R/etc/cron.d/golden-ha" 644
+  run install -m 644 "$HA_HERE/logrotate/golden-freeradius" "$R/etc/logrotate.d/golden-freeradius"
+  render_logrotate | write_file "$R/etc/logrotate.d/golden-ha" 644
+  run systemctl daemon-reload
+  run systemctl enable --now golden-role-guard.timer
+  run systemctl enable --now golden-ha-agent.path
+  run systemctl enable --now golden-ha-state.timer
+}
+
+install_watch_vps() {
+  install_unit golden-ha-watch.service
+  install_unit golden-ha-watch.timer
+  run systemctl daemon-reload
+  run systemctl enable --now golden-ha-watch.timer
+}
+
+# The standby page and the nginx snippet. nginx itself is never touched: reload it by hand (runbook).
+install_standby_vps() {
+  run install -d -m 755 "$STANDBY_DIR"
+  run install -m 644 "$HA_HERE/vps/nginx-golden-standby.conf" "$R/etc/nginx/golden-standby.conf"
+  log "note: add 'include /etc/nginx/golden-standby.conf;' to the golden.nepalairlink.com server block, then nginx -t and reload by hand"
+}
+
 ha_main() {
   ha_parse_args "$@"
+  ha_paths
   if [ "$PRINT_AK" = 1 ]; then render_authorized_keys; return; fi
-  case "$SITE" in
-    local) install_link_local; install_repl_monitor ;;
-    vps) install_link_vps; install_repl_monitor ;;
-    *) ha_usage; die "--site local|vps is required" ;;
+  case "$SITE" in local|vps) ;; *) ha_usage; die "--site local|vps is required" ;; esac
+  case "$RENDER" in
+    "") ;;
+    cron) render_cron; return ;;
+    agent-path) render_agent_path; return ;;
+    ha-env) render_ha_env; return ;;
+    logrotate) render_logrotate; return ;;
+    *) die "--render: cron|agent-path|ha-env|logrotate" ;;
   esac
+  # Render once, before any change: dies on bad/missing values (a --pubkey-file may be a pipe: read once).
+  if [ "$SITE" = vps ]; then AK_LINE="$(render_authorized_keys)"; fi
+  install_tree
+  ha_env_write
+  install_ha_dir
+  case "$SITE" in
+    local) install_link_local ;;
+    vps) install_link_vps ;;
+  esac
+  install_repl_monitor
+  install_ha_core
+  if [ "$SITE" = vps ]; then install_watch_vps; install_standby_vps; fi
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then ha_main "$@"; fi
