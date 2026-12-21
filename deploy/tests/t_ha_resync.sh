@@ -122,8 +122,8 @@ test_resync_orphan_row_inserted_on_vps() {
   assert_contains "$b" "/var/lib/mysql/golden-bin.000001 /var/lib/mysql/golden-bin.000002"
   # Row on the VPS (peer, ha_admin, no binlog), content identical to the file.
   s="$(cat "$TMP/docker.stdin.all")"
-  assert_contains "$s" "sql_log_bin=0; INSERT INTO golden_ha.orphans (name, content) VALUES ('$name'"
-  b64="$(sed -n "s/.*INSERT INTO golden_ha.orphans (name, content) VALUES ('$name', CONVERT(FROM_BASE64('\([A-Za-z0-9+/=]*\)').*/\1/p" "$TMP/docker.stdin.all")"
+  assert_contains "$s" "sql_log_bin=0; INSERT IGNORE INTO golden_ha.orphans (name, content) VALUES ('$name'"
+  b64="$(sed -n "s/.*INSERT IGNORE INTO golden_ha.orphans (name, content) VALUES ('$name', CONVERT(FROM_BASE64('\([A-Za-z0-9+/=]*\)').*/\1/p" "$TMP/docker.stdin.all")"
   assert_eq "$(printf '%s' "$b64" | base64 -d | sha256sum)" "$(sha256sum < "$f")"
   assert_contains "$(_rlog)" "-h 172.21.0.1 -P 3308 -uha_admin"
   assert_contains "$(_ralerts)" "crit orphaned writes saved: $name"
@@ -180,7 +180,7 @@ test_resync_incomplete_extraction_stops() {
   assert_not_contains "$(_rlog)" "fake-seed"
 }
 test_resync_takeover_missing_or_unparsable_stops() {
-  for t in "" "garbage" "0-20-120" "1-10-120" "0-10-x"; do
+  for t in "" "NULL" "garbage" "0-30-120" "1-10-120" "0-10-x" "0-10-5,0-20-6"; do
     rm -rf "$TMP/ha" "$TMP/order.log" "$TMP/docker.count"
     _resync_env fenced; _resync_positions "$t" 0-10-123
     local rc=0; _resync_run || rc=$?
@@ -201,7 +201,7 @@ test_resync_peer_unreachable_stops() {
   assert_not_contains "$(_rlog)" "fake-seed"
 }
 test_resync_local_position_from_other_server_stops() {
-  _resync_env fenced; _resync_positions 0-10-120 0-20-130
+  _resync_env fenced; _resync_positions 0-10-120 0-30-130
   local rc=0; _resync_run || rc=$?
   [ "$rc" -ne 0 ]
   assert_eq "$(cat "$HA_DIR/role")" fenced
@@ -223,7 +223,7 @@ test_resync_rerun_after_saved_orphans_skips_extraction() {
   echo 1 > "$TMP/stub.docker.out.3"        # 3 = VPS: saved row present with the same sha
   _resync_run
   assert_not_contains "$(_rlog)" "mariadb-binlog"
-  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "INSERT INTO golden_ha.orphans"
+  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "INTO golden_ha.orphans"
   assert_contains "$(cat "$TMP/docker.stdin.all")" "SELECT COUNT(*) FROM golden_ha.orphans"
   assert_eq "$(grep -c 'orphaned writes saved' "$HA_DIR/ha-alerts.log")" 1
   assert_eq "$(ls "$TMP"/backups/orphaned-*.sql | wc -l)" 1
@@ -236,4 +236,61 @@ test_resync_lock_held_exits_zero() {
   exec 8>&-
   assert_eq "$rc" 0
   [ ! -e "$TMP/order.log" ]
+}
+
+# Revised ruling 3: domain-0 sequence numbers compared whatever the server id (10 or 20).
+test_resync_takeover_from_vps_server_after_failback() {
+  # Right after a fail-back the VPS last replicated one of its own transactions (0-20-N).
+  _resync_env fenced; _resync_positions 0-20-120 0-10-123
+  _resync_run --dry-run
+  assert_contains "$(cat "$TMP/resync.out")" "--start-position=0-20-120 --stop-position=0-10-123"
+  assert_eq "$(cat "$HA_DIR/role")" fenced
+  rm -f "$TMP/docker.count" "$TMP/order.log"
+  _resync_orphans_ok
+  _resync_run
+  assert_contains "$(grep mariadb-binlog "$TMP/order.log")" "--start-position=0-20-120 --stop-position=0-10-123"
+  f="$(ls "$TMP"/backups/orphaned-*.sql)"
+  assert_contains "$(_ralerts)" "crit orphaned writes saved: $(basename "$f")"
+  assert_eq "$(cat "$HA_DIR/role")" standby
+}
+test_resync_failback_position_no_orphans_when_local_not_ahead() {
+  _resync_env fenced; _resync_positions 0-20-123 0-10-123
+  _resync_run
+  assert_not_contains "$(_rlog)" "mariadb-binlog"
+  assert_eq "$(_ralerts)" ""
+  assert_eq "$(cat "$HA_DIR/role")" standby
+}
+# Concern 4: the insert committed on the VPS but the client timed out.
+test_resync_insert_committed_but_timed_out_is_treated_as_saved() {
+  _resync_env fenced; _resync_positions 0-10-120 0-10-123; _resync_orphans_ok
+  echo 124 > "$TMP/stub.docker.rc.5"                 # timeout(1) exit after the commit
+  local rc=0; _resync_run || rc=$?
+  [ "$rc" -ne 0 ]; assert_eq "$(cat "$HA_DIR/role")" fenced
+  name="$(basename "$(ls "$TMP"/backups/orphaned-*.sql)")"
+  rm -f "$TMP/docker.count" "$TMP"/stub.docker.out.[345] "$TMP"/stub.docker.rc.* "$TMP/order.log" "$TMP/docker.stdin.all"
+  echo 1 > "$TMP/stub.docker.out.3"                 # 3 = VPS: row with that name and sha exists
+  _resync_run
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "WHERE name='$name' AND SHA2(content,256)="
+  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "INTO golden_ha.orphans"
+  assert_not_contains "$(_rlog)" "mariadb-binlog"
+  assert_eq "$(grep -c "orphaned writes saved: $name" "$HA_DIR/ha-alerts.log")" 1
+  assert_eq "$(ls "$TMP"/backups/orphaned-*.sql | wc -l)" 1
+  assert_eq "$(cat "$HA_DIR/role")" standby
+}
+test_resync_insert_retry_reuses_name_with_insert_ignore() {
+  _resync_env fenced; _resync_positions 0-10-120 0-10-123; _resync_orphans_ok
+  echo 1 > "$TMP/stub.docker.rc.5"                  # insert failed, nothing committed
+  _resync_run || true
+  name="$(basename "$(ls "$TMP"/backups/orphaned-*.sql)")"
+  sed -i "s/ orphaned-[0-9-]*\.sql / orphaned-20000101-0000.sql /" "$HA_DIR/resync.orphans"   # a later minute
+  name=orphaned-20000101-0000.sql
+  rm -f "$TMP/docker.count" "$TMP"/stub.docker.rc.* "$TMP/order.log" "$TMP/docker.stdin.all"
+  # 1 takeover 2 local 3 count=0 4 binlog list 5 mariadb-binlog 6 insert+sha
+  mv "$TMP/stub.docker.out.5" "$TMP/stub.docker.out.6"; mv "$TMP/stub.docker.out.4" "$TMP/stub.docker.out.5"
+  mv "$TMP/stub.docker.out.3" "$TMP/stub.docker.out.4"; echo 0 > "$TMP/stub.docker.out.3"
+  _resync_run
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "INSERT IGNORE INTO golden_ha.orphans (name, content) VALUES ('$name'"
+  assert_contains "$(_ralerts)" "orphaned writes saved: $name"
+  assert_file "$TMP/backups/$name"
+  assert_eq "$(cat "$HA_DIR/role")" standby
 }
