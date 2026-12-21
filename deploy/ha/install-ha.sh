@@ -117,12 +117,19 @@ install_link_vps() {
   run ufw allow from 172.30.0.0/16 to 172.30.0.1 port 3307 proto tcp
 }
 
+install_repl_monitor() {
+  run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.service" /etc/systemd/system/golden-repl-monitor.service
+  run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.timer" /etc/systemd/system/golden-repl-monitor.timer
+  run systemctl daemon-reload
+  run systemctl enable --now golden-repl-monitor.timer
+}
+
 ha_main() {
   ha_parse_args "$@"
   if [ "$PRINT_AK" = 1 ]; then render_authorized_keys; return; fi
   case "$SITE" in
-    local) install_link_local ;;
-    vps) install_link_vps ;;
+    local) install_link_local; install_repl_monitor ;;
+    vps) install_link_vps; install_repl_monitor ;;
     *) ha_usage; die "--site local|vps is required" ;;
   esac
 }

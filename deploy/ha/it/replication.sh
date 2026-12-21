@@ -100,16 +100,48 @@ echo "== golden_ha excluded from replication"
 eq "$(q "$REP" 'select @@replicate_do_db')" airlink_golden "replica replicate_do_db"
 
 if [ "$PHASE" = full ]; then
-  echo "== seeded replication (needs Task 5)"
-  [ -f "$ITEST_DIR/deploy/ha/repl-seed.sh" ] || fail "PHASE=full requires Task 5: deploy/ha/repl-seed.sh is missing"
-  PRI_C="$PRI" REP_C="$REP" bash "$ITEST_DIR/deploy/ha/repl-seed.sh"
+  echo "== seeded replication (repl-seed.sh on the replica, peer = primary container)"
+  [ -f "$ITEST_DIR/deploy/ha/repl-seed.sh" ] || fail "PHASE=full requires deploy/ha/repl-seed.sh"
+  HA_TMP="$(mktemp -d "$ITEST_DIR/ha-state.XXXXXX")"
+  cat > "$HA_TMP/ha.env" <<EOF_ENV
+HA_SITE=vps
+HA_DIR=$HA_TMP
+COMPOSE_DIR=$HA_TMP
+DB_CONTAINER=$REP
+RADIUS_CONTAINER=none
+MT_URL=https://127.0.0.1
+MT_USER=none
+MT_PASS=none
+MT_PINNED_KEY=none
+PEER_DB_HOST=$PRI
+PEER_DB_PORT=3306
+REPL_GOLDEN_PASSWORD=$REPL_GOLDEN_PASSWORD
+HA_ADMIN_PASSWORD=$HA_ADMIN_PASSWORD
+RESYNC_GOLDEN_PASSWORD=$RESYNC_GOLDEN_PASSWORD
+EOF_ENV
+  # A row that exists before seeding must arrive through the dump.
   q "$PRI" "set global read_only=0"
-  q "$PRI" "create table airlink_golden.itest_r (i int primary key)"; q "$PRI" "insert into airlink_golden.itest_r values (1)"
-  q "$PRI" "insert into golden_ha.takeovers (reason) values ('itest')"
+  q "$PRI" "create table airlink_golden.itest_pre (i int primary key)"; q "$PRI" "insert into airlink_golden.itest_pre values (1)"
+  q "$PRI" "set global read_only=1"
+  HA_ENV="$HA_TMP/ha.env" bash "$ITEST_DIR/deploy/ha/repl-seed.sh" --from-peer
+  eq "$(cat "$HA_TMP/role")" secondary "role file"
+  eq "$(q "$REP" 'select count(*) from airlink_golden.itest_pre')" 1 "dumped row present"
+  q "$PRI" "set global read_only=0"
+  q "$PRI" "use airlink_golden; create table itest_r (i int primary key); insert into itest_r values (1)"  # default db set: replicate_do_db filters DDL by it
+  # golden_ha writes on the primary the way HA code does them: nolog.
+  (. "$ITEST_DIR/deploy/ha/lib/ha.sh"; HA_DIR="$HA_TMP"; DB_CONTAINER="$PRI"
+   ha_sql_nolog "insert into golden_ha.takeovers (reason) values ('itest')" >/dev/null)
+  eq "$(q "$PRI" 'select count(*) from golden_ha.takeovers')" 1 "golden_ha row written on primary"
   for _ in $(seq 1 5); do [ "$(q "$REP" 'select count(*) from airlink_golden.itest_r' 2>/dev/null)" = 1 ] && break; sleep 1; done
   eq "$(q "$REP" 'select count(*) from airlink_golden.itest_r')" 1 "insert replicated within 5s"
   eq "$(q "$REP" 'select count(*) from golden_ha.takeovers')" 0 "golden_ha rows do not replicate"
   err="$(docker exec -i "$REP" mariadb -h127.0.0.1 -uairlink -p"$APP_PW" airlink_golden -e 'insert into itest_r values (2)' 2>&1 || true)"
   has "$err" "ERROR 1290" "airlink refused on the replica"
+  case "$(q "$REP" 'select @@gtid_binlog_pos')" in *"0-20-"*) fail "replica has local 0-20- GTIDs";; *) echo "ok   no 0-20- GTIDs on replica";; esac
+  st="$(docker exec -i "$REP" mariadb -h127.0.0.1 -uroot -p"$ROOT_PW" -e 'show slave status\G')"
+  has "$st" "Master_SSL_Allowed: Yes" "Master_SSL_Allowed"
+  has "$st" "Slave_IO_Running: Yes" "IO thread"; has "$st" "Slave_SQL_Running: Yes" "SQL thread"
+  # repl_golden is REQUIRE SSL, so a running IO thread proves the link is TLS; also check the handshake state.
+  rm -rf "$HA_TMP"
 fi
 echo "ALL OK"

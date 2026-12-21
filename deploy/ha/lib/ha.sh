@@ -65,14 +65,27 @@ ha_sql() {
   printf '%s\n' "$1" | docker exec -i "$DB_CONTAINER" sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -B'
 }
 
+# ha_slave_status: SHOW SLAVE STATUS\G as "Name: value" lines (ha_sql's -N would drop the names).
+ha_slave_status() {
+  printf '%s\n' 'SHOW SLAVE STATUS\G' | docker exec -i "$DB_CONTAINER" sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
+}
+
 # Same, but nothing is binlogged (golden_ha state must never carry GTIDs of its own).
 ha_sql_nolog() { ha_sql "SET SESSION sql_log_bin=0; $1"; }
+
+# ha_peer_endpoint: set PEER_HOST/PEER_PORT. Per-site defaults; PEER_DB_HOST / PEER_DB_PORT override (tests).
+ha_peer_endpoint() {
+  PEER_HOST=172.21.0.1; PEER_PORT=3308
+  [ "$HA_SITE" = vps ] && { PEER_HOST=172.30.0.1; PEER_PORT=3307; }
+  PEER_HOST="${PEER_DB_HOST:-$PEER_HOST}"; PEER_PORT="${PEER_DB_PORT:-$PEER_PORT}"
+}
 
 # ha_peer_sql <sql>: run SQL on the peer as ha_admin (password via MYSQL_PWD, SQL on stdin).
 ha_peer_sql() {
   [ -n "${HA_ADMIN_PASSWORD:-}" ] || { echo "ha: HA_ADMIN_PASSWORD is not set" >&2; return 1; }
-  local host=172.21.0.1 port=3308
-  [ "$HA_SITE" = vps ] && { host=172.30.0.1; port=3307; }
+  local host port
+  ha_peer_endpoint
+  host="$PEER_HOST"; port="$PEER_PORT"
   printf '%s\n' "$1" | MYSQL_PWD="$HA_ADMIN_PASSWORD" docker exec -i -e MYSQL_PWD "$DB_CONTAINER" \
     mariadb -h "$host" -P "$port" -uha_admin --connect-timeout=5 -N -B
 }

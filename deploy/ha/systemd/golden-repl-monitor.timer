@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Golden HA replication monitor every minute
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target

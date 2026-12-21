@@ -1,0 +1,7 @@
+[Unit]
+Description=Golden HA replication monitor
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/golden-ha/deploy/ha/repl-monitor.sh

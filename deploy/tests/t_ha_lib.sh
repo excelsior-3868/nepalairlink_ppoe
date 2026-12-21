@@ -140,3 +140,10 @@ test_ha_json_get_missing_key_exits_1() {
   rc=0; out="$(ha_json_get "$TMP/absent.json" a 2>&1)" || rc=$?
   assert_eq "$rc" 1; assert_eq "$out" ""
 }
+test_ha_peer_sql_honours_endpoint_override() {
+  _ha_env; use_stubs
+  PEER_DB_HOST=ha-itest-primary PEER_DB_PORT=3306 ha_peer_sql "select 4"
+  assert_contains "$(cat "$TMP/calls.log")" "-h ha-itest-primary -P 3306"
+  PEER_DB_HOST= PEER_DB_PORT= ha_peer_sql "select 5"
+  assert_contains "$(tail -1 "$TMP/calls.log")" "-h 172.21.0.1 -P 3308"
+}
