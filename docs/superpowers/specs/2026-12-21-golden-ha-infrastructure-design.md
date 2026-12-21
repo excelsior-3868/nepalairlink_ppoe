@@ -100,6 +100,8 @@ allow the **Local server outbound to the VPS (`169.58.174.21`)**, at least TCP 2
 - Reverse forwards, bound to the VPS loopback only:
   - `127.0.0.1:3307` → Local MariaDB `3306` (replication; the secondary's accounting replay)
   - `127.0.0.1:2223` → Local sshd `22` (deploys: `ship-images.sh` targets this instead of the VPN)
+  - `127.0.0.1:8093` → Local web `80` (staff address `https://golden.nepalairlink.com`: VPS nginx
+    proxies here, with the VPS's own app `127.0.0.1:8092` as `backup`, so it follows a takeover)
 - Replication also uses TLS and its own user inside the tunnel.
 - The `goldenhub` OpenVPN stays configured on the VPS as a fallback admin path only.
 - If the tunnel is down: replication pauses and catches up; buffered accounting waits; RADIUS is
@@ -213,8 +215,8 @@ accounting straight to the now-writable local database. Switching modes = pointi
       (`STOP SLAVE; RESET SLAVE ALL`, then `read_only=OFF`).
    2. Switch the `golden` site to direct mode.
    3. Start Golden app, web, queue, scheduler, NMS (with `olt.ovpn`) on the VPS; enable host crons.
-   4. On the MikroTik: move the VPS entry to the top of `/radius`; set the two static DNS entries
-      (`golden-disabled…` and the staff billing hostname) to `169.58.174.21`.
+   4. On the MikroTik: move the VPS entry to the top of `/radius`; set the static DNS entry
+      `golden-disabled…` to `169.58.174.21`. The staff address follows by itself (nginx backup).
    5. Alert: "Golden is now running on the VPS".
 5. **Fencing the Local server.** Its stack is started by `golden-role-guard.service` instead of plain
    `restart: unless-stopped` for app/web/queue/scheduler/NMS/FreeRADIUS. On boot (and every minute)
@@ -338,23 +340,54 @@ High Availability
 - `radacct`: schedule the existing archive/rollup monthly on the primary.
 - `radpostauth`, `metrics`: 90-day retention job on the primary.
 
-### 9. Migration from today's live to this design (lossless)
+### 9. Migration plan: VPS → Local server (one night, lossless)
 
-1. Network: outbound Local → VPS opened; tunnel (section 0) up.
-2. Move Docker root on the Local server to `/data` (it holds no real data yet).
-3. VPS RAM/disk upgrade done (section 10).
-4. Freeze window (night): stop Golden queue/scheduler/NMS and staff UI on the VPS; switch the VPS
-   `golden` site to buffered mode **pointing at the Local server** first, so no accounting is written
-   to the VPS database from here on.
-5. Dump live `airlink_golden` + `clients-golden.conf`, restore on the Local server, start the Local
-   stack (role guard + jobs); buffered accounting drains into it.
-6. MikroTik: Local first in `/radius`, VPS second; DNS entries → Local.
-7. Re-seed the VPS database from a fresh Local dump and start replication; enable `golden-ha-watch`.
-8. Drills, in order: (a) stop FreeRADIUS on Local 10 min: logins via VPS, buffer fills and drains;
-   (b) cut the tunnel only: no takeover; (c) power off the Local server: takeover within ~4 min,
-   staff UI and expired page work from the VPS; power Local back on: it fences itself, saves any
-   orphaned writes, re-syncs from the VPS and becomes its standby;
-   (d) planned fail-back.
+Customers stay online throughout (logins keep working from the VPS while data moves). Staff freeze
+about 60–90 min in the 01:00–04:00 NPT window. Until the go/no-go point the VPS database is untouched.
+
+**Phase 1 – prepare (week before, no customer impact):** outbound Local → VPS and the site's public
+IP; tunnel with forwards 3307/2223/8093, stable 24 h; VPS RAM ~16 GB + disk; restricted MikroTik
+user and a full router export; Docker on `/data` on the Local server; HA pieces built and deployed
+switched off (role guard, agent, watcher, replication config, HA page, expired page in the web
+container); shared FreeRADIUS rebuilt with both Golden site variants, VPS left in direct mode (test
+logins for all three tenants); check OLT reachability from the Local server; announce the freeze.
+
+**Phase 2 – rehearse (1–2 nights before):** dump the VPS database (~480 MB) and NAS list, restore on
+the Local server, time every step, start without jobs, compare row counts of the main tables, log in
+through the tunnel URL, then wipe the copy.
+
+**Phase 3 – cutover night (T = freeze start):**
+
+| Time | Step | Check |
+|---|---|---|
+| T−30 | Tunnel up, fresh off-site backup, MikroTik export, Local healthy, staff told | all green else postpone |
+| T+0 | Freeze: VPS staff UI maintenance; stop Golden queue/scheduler/NMS; disable CPE timer + optical cron on the VPS | no Golden jobs on VPS |
+| T+5 | VPS Golden RADIUS → buffered, replay target = Local DB | test login OK; buffer grows; no new VPS `radacct` rows |
+| T+10 | Consistent dump (with GTID position) + NAS list, copied through the tunnel | checksums match |
+| T+20 | Local: replace DB with the dump; NAS list into Local RADIUS; trusted router address | restore clean |
+| T+35 | Start Local stack without jobs; compare row counts; staff UI via tunnel URL | counts match |
+| T+40 | **Go / no-go** (Local has taken no writes yet) | decision recorded |
+| T+42 | Enable buffer replay into the Local DB | buffer empty; open sessions match |
+| T+45 | MikroTik: Local RADIUS #1, VPS #2 (1.5 s); router LAN address in Local RADIUS; DNS `golden-disabled…` → 172.16.17.17; walled garden allows both | test login answered by Local; expired page loads |
+| T+50 | Start jobs on Local (queue, scheduler, NMS, CPE/optical) | scheduler ticks; OLTs up |
+| T+55 | VPS nginx `golden.nepalairlink.com` → 127.0.0.1:8093, backup 8092 | staff UI over https from outside |
+| T+60 | VPS DB becomes the replica (fresh Local dump, start replication, `read_only=ON`); stop Golden UI/web on VPS | lag 0 |
+| T+80 | Enable role guard (Local) and takeover watcher (VPS); end freeze | HA page: Local primary, VPS standby |
+
+**Rollback:** before T+40 – re-point the buffer replay to the VPS DB and drain it, VPS RADIUS back to
+direct, restart VPS jobs/UI, stop Local (no data at risk). T+40–T+60 – VPS back to RADIUS #1, stop
+Local jobs, dump Local and restore on the VPS (it holds the drained accounting), restart VPS in direct
+mode. After T+60 – no rollback; use the designed takeover.
+
+**Phase 4 – verify and drill:** same night: online count vs open sessions, accounting arriving on
+Local, test recharge, expired test customer, CPE/optical ran, backups ran. Next morning: staff checks,
+lag ≈ 0. Drills (a) stop Local RADIUS 10 min, (b) cut only the tunnel → no takeover, (c) power off
+Local → takeover ~4 min, power on → fence, orphan save, re-sync, standby, (d) switch back from the HA
+page; (c) and (d) in the 01:00–04:00 window.
+
+**Phase 5 – clean up after 7 quiet days:** remove the old expired-page vhost and the Golden CPE timer /
+optical cron from the VPS host; keep the VPN as admin fallback; prune old test images; update the
+in-app Deployment Guide (deploys via the tunnel).
 
 ### 10. VPS capacity
 
@@ -371,6 +404,8 @@ disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool 
 - Path between servers: Local outbound to the VPS, reverse SSH tunnel; VPN as fallback only.
 - MikroTik `/radius`: Local primary, VPS secondary, 1.5 s timeout.
 - Expired-customer page served by whichever server is primary.
+- Staff keep `https://golden.nepalairlink.com`: VPS nginx forwards through the tunnel to the Local
+  server, with the VPS app as backup.
 - All Local-server state on `/data`.
 - reCAPTCHA off on the Local server until it has internet.
 - Rebuilding the shared `airlink-prod-freeradius` on the VPS (built from `/home/airlink_mera`) to add
@@ -392,4 +427,3 @@ None. (Shared FreeRADIUS rebuild approved 2026-12-21, see Decided.)
   LAN/walled garden).
 - Alert channel for `golden-ha-watch`, the replication monitor and the role guard.
 - Whether the NMS on the Local server reaches the OLTs on the LAN (`172.16.16.0/24`) or needs `olt.ovpn`.
-- The staff billing hostname to put in MikroTik DNS.
