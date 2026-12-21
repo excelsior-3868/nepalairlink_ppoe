@@ -39,3 +39,4 @@ __pycache__/
 
 # Local-server ship target (deploy/ship-images.sh)
 /deploy/ship.env
+.worktrees/
