@@ -1,0 +1,8 @@
+[Unit]
+Description=Golden HA takeover watcher
+After=docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=900
+ExecStart=/opt/golden-ha/deploy/ha/ha-watch.sh

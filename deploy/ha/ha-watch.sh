@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Takeover watcher, run every 30 s by golden-ha-watch.timer on the VPS (secondary) only.
+# Promotes only after 180 s of confirmed-down: the peer DB probe fails AND the MikroTik also sees
+# Local down. If the MikroTik is unreachable or sees Local alive, the counter resets: never promote.
+set -uo pipefail
+HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HA_SCRIPT=ha-watch.sh
+# shellcheck disable=SC1091
+. "$HA_HERE/lib/ha.sh"
+# shellcheck disable=SC1091
+. "$HA_HERE/lib/mikrotik.sh"
+ha_load_env "${HA_ENV:-/etc/golden-ha/ha.env}" || exit 1
+
+TICK=30
+THRESHOLD=180
+WARN_EVERY=1800
+
+[ "$(ha_role_get)" = secondary ] || exit 0
+ha_lock watch || exit 0
+
+COUNT_FILE="$HA_DIR/watch.count"
+WARN_FILE="$HA_DIR/watch.warn.ts"
+now() { echo "${HA_NOW:-$(date +%s)}"; }
+
+save_count() { echo "$1" > "$COUNT_FILE.tmp.$$" && mv "$COUNT_FILE.tmp.$$" "$COUNT_FILE"; }
+
+warn_throttled() {
+  local last t
+  t="$(now)"
+  last="$(cat "$WARN_FILE" 2>/dev/null)"
+  [[ "$last" =~ ^[0-9]+$ ]] || last=0
+  if [ $((t - last)) -ge "$WARN_EVERY" ]; then
+    ha_alert warn "$1"
+    echo "$t" > "$WARN_FILE.tmp.$$" && mv "$WARN_FILE.tmp.$$" "$WARN_FILE"
+  fi
+}
+
+count="$(cat "$COUNT_FILE" 2>/dev/null)"
+[[ "$count" =~ ^[0-9]+$ ]] || count=0
+
+if HA_PEER_TIMEOUT=5 ha_peer_sql "SELECT 1" >/dev/null 2>&1; then
+  save_count 0
+  exit 0
+fi
+
+rc=0
+mt_local_seen || rc=$?
+case "$rc" in
+  1) count=$((count + TICK)) ;;
+  0) count=0; warn_throttled "link down, Local alive" ;;
+  *) count=0; warn_throttled "link down, MikroTik unreachable: not promoting" ;;
+esac
+ha_log "peer probe failed, MikroTik verdict $rc, confirmed-down ${count}s"
+
+if [ "$count" -ge "$THRESHOLD" ]; then
+  ha_alert crit "Local confirmed down for ${count}s (tunnel down, MikroTik agrees): promoting the VPS"
+  prc=0
+  "${HA_PROMOTE_CMD:-$HA_HERE/promote-vps.sh}" --reason auto || prc=$?
+  [ "$prc" -eq 0 ] || ha_alert crit "promote-vps.sh failed (exit $prc)"
+  count=0
+fi
+save_count "$count"
+exit 0

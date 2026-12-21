@@ -147,3 +147,12 @@ test_ha_peer_sql_honours_endpoint_override() {
   PEER_DB_HOST= PEER_DB_PORT= ha_peer_sql "select 5"
   assert_contains "$(tail -1 "$TMP/calls.log")" "-h 172.21.0.1 -P 3308"
 }
+test_ha_peer_sql_has_wall_clock_timeout() {
+  _ha_env; use_stubs
+  timeout() { echo "$1" > "$TMP/timeout.arg"; shift; "$@"; }
+  ha_peer_sql "select 1"
+  assert_eq "$(cat "$TMP/timeout.arg")" 10
+  HA_PEER_TIMEOUT=5 ha_peer_sql "select 1"
+  assert_eq "$(cat "$TMP/timeout.arg")" 5
+  assert_eq "$(cat "$TMP/docker.stdin")" "select 1"
+}

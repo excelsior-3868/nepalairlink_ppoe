@@ -81,12 +81,13 @@ ha_peer_endpoint() {
 }
 
 # ha_peer_sql <sql>: run SQL on the peer as ha_admin (password via MYSQL_PWD, SQL on stdin).
+# Hard wall-clock limit HA_PEER_TIMEOUT seconds (default 10), on top of mariadb's connect timeout.
 ha_peer_sql() {
   [ -n "${HA_ADMIN_PASSWORD:-}" ] || { echo "ha: HA_ADMIN_PASSWORD is not set" >&2; return 1; }
   local host port
   ha_peer_endpoint
   host="$PEER_HOST"; port="$PEER_PORT"
-  printf '%s\n' "$1" | MYSQL_PWD="$HA_ADMIN_PASSWORD" docker exec -i -e MYSQL_PWD "$DB_CONTAINER" \
+  printf '%s\n' "$1" | MYSQL_PWD="$HA_ADMIN_PASSWORD" timeout "${HA_PEER_TIMEOUT:-10}" docker exec -i -e MYSQL_PWD "$DB_CONTAINER" \
     mariadb -h "$host" -P "$port" -uha_admin --connect-timeout=5 -N -B
 }
 
