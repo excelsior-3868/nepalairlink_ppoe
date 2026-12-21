@@ -173,6 +173,10 @@ services:
       - "${GOLDEN_WEB_PORT:-80}:80"
     networks:
       - default
+    environment:
+      PORTAL_SECRET: ${PORTAL_SECRET:-}
+    volumes:
+      - ${HA_DIR:-./ha}:/ha:ro
     depends_on:
       app:
         condition: service_healthy

@@ -13,5 +13,9 @@ COPY --from=build /app/dist /usr/share/nginx/html
 # Source files can be 0640 (restrictive umask on the checkout) and vite preserves
 # modes; the nginx worker runs as `nginx`, so make the web root world-readable.
 RUN chmod -R a+rX /usr/share/nginx/html
-COPY docker/web/nginx.conf /etc/nginx/conf.d/default.conf
+# Rendered by the official image's envsubst at start; only ^PORTAL_ variables are substituted.
+COPY docker/web/templates/default.conf.template /etc/nginx/templates/default.conf.template
+COPY docker/web/maintenance.html /usr/share/nginx/maintenance/maintenance.html
+RUN chmod -R a+rX /usr/share/nginx/maintenance
+ENV NGINX_ENVSUBST_FILTER=^PORTAL_
 EXPOSE 80

@@ -1,12 +1,26 @@
 # Golden "account disabled" captive portal
 
+**The vhost now lives in the web container** (`docker/web/templates/default.conf.template`, a second
+server block for `golden-disabled.nepalairlink.com`), so it runs wherever `web` runs. It talks
+FastCGI to `app` directly and sets `X-Portal-Secret/Peer/XFF` itself; client request headers are not
+passed on that location. `PORTAL_SECRET` (same value Laravel reads) is passed to `web` as an env var;
+empty means the portal answers 503. While `/ha/maintenance` exists the portal also answers 503.
+The host vhost file below (`golden-disabled.nepalairlink.com.conf`) and its secret include stay in
+place until the runbook's clean-up step; they are the legacy path and no longer needed once DNS /
+port 80 reach the web container.
+
+**`PORTAL_TRUSTED_PEERS` must include the MikroTik's address as seen by the container.** The
+container sees the TCP peer, which is the NAS source address (or a docker-NAT address if traffic
+reaches it through a published port), not necessarily the public address listed below. Check
+`X-Portal-Peer` in a Laravel log line and add that address.
+
 Expired PPPoE subscribers (restricted profile, pool 10.100.32.0/21) see a page with their
 customer ID, service name, package and amount due, like an ISP "disabled" page.
 
 ```
 subscriber 10.100.32.x --http--> NAS web proxy :8080 (adds X-Forwarded-For)
-  --> http://golden-disabled.nepalairlink.com/expired   (host nginx, this vhost)
-  --> 127.0.0.1:8092/api/portal/expired                  (golden web container -> Laravel)
+  --> http://golden-disabled.nepalairlink.com/expired   (web container, vhost in docker/web/templates/)
+  --> fastcgi app:9000, REQUEST_URI /api/portal/expired  (Laravel)
   --> live radacct session on that IP -> pppoe_customers -> page
 ```
 

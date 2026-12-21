@@ -1,0 +1,100 @@
+server {
+    listen 80;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    client_max_body_size 25m;
+
+    # Maintenance switch: while /ha/maintenance exists, everything answers 503 + maintenance.html.
+    if (-f /ha/maintenance) { return 503; }
+    error_page 503 @maintenance;
+    # Named location: serving the page does not re-run the server-level maintenance check.
+    location @maintenance {
+        root /usr/share/nginx/maintenance;
+        rewrite ^ /maintenance.html break;
+    }
+
+    # Security headers (no location below sets add_header, so these apply everywhere).
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
+    # CSP is Report-Only for now: violations show in the browser console but nothing is
+    # blocked. Once the main pages run clean, rename to Content-Security-Policy.
+    # 'unsafe-inline' for styles is needed by Tailwind/recharts/React style attributes.
+    add_header Content-Security-Policy-Report-Only "default-src 'self'; script-src 'self' https://www.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https://www.gstatic.com; connect-src 'self'; frame-src https://www.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+
+    # NMS API → Go service (the `nms` service).
+    location /api/nms {
+        proxy_pass http://nms:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+
+    # API → Laravel php-fpm (the `app` service). Laravel reads REQUEST_URI to route.
+    location /api {
+        include fastcgi_params;
+        fastcgi_pass app:9000;
+        fastcgi_param SCRIPT_FILENAME /var/www/html/public/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_ROOT /var/www/html/public;
+        fastcgi_param REQUEST_URI $request_uri;
+        fastcgi_read_timeout 120s;
+    }
+
+
+    # SPA — client-side routing fallback.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# Expired-subscriber captive portal (was the host nginx vhost, deploy/portal/).
+# Plain http on purpose; the NAS web proxy adds X-Forwarded-For. Only ^PORTAL_ variables are
+# substituted when this template is rendered, nginx $variables stay as they are.
+server {
+    listen 80;
+    server_name golden-disabled.nepalairlink.com;
+
+    if (-f /ha/maintenance) { return 503; }
+    error_page 503 @maintenance;
+    # Named location: serving the page does not re-run the server-level maintenance check.
+    location @maintenance {
+        root /usr/share/nginx/maintenance;
+        rewrite ^ /maintenance.html break;
+    }
+
+    location = /expired {
+        # No secret configured: never pass an empty one to Laravel.
+        set $portal_secret "${PORTAL_SECRET}";
+        if ($portal_secret = "") { return 503; }
+
+        include fastcgi_params;
+        fastcgi_pass app:9000;
+        fastcgi_param SCRIPT_FILENAME /var/www/html/public/index.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_param DOCUMENT_ROOT /var/www/html/public;
+        fastcgi_param REQUEST_URI /api/portal/expired;
+        fastcgi_param QUERY_STRING "";
+        fastcgi_param HTTP_HOST golden.nepalairlink.com;
+
+        # The only inputs Laravel uses to identify the subscriber. Client request headers are
+        # not forwarded at all, so a client cannot supply or duplicate these.
+        fastcgi_pass_request_headers off;
+        fastcgi_param HTTP_X_PORTAL_SECRET "${PORTAL_SECRET}";
+        fastcgi_param HTTP_X_PORTAL_PEER $remote_addr;
+        fastcgi_param HTTP_X_PORTAL_XFF $http_x_forwarded_for;
+
+        fastcgi_hide_header Set-Cookie;
+        fastcgi_read_timeout 15s;
+    }
+
+    # Anything else on this host (OS connectivity checks, typed URLs) -> the page.
+    location / {
+        return 302 http://golden-disabled.nepalairlink.com/expired;
+    }
+}

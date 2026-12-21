@@ -191,6 +191,10 @@ services:
     restart: unless-stopped
     ports:
       - "${GOLDEN_WEB_PORT:-8092}:80"
+    environment:
+      PORTAL_SECRET: ${PORTAL_SECRET:-}
+    volumes:
+      - ${HA_DIR:-./ha}:/ha:ro
     depends_on:
       app:
         condition: service_healthy
