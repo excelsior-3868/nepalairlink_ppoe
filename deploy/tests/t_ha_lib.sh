@@ -64,10 +64,10 @@ test_ha_alert_webhook_failure_is_ignored() {
 }
 test_ha_lock_second_holder_fails() {
   _ha_env
-  ( ha_lock sync; sleep 2 ) &
-  sleep 0.5
-  assert_fails ha_lock sync
-  wait
+  exec 9>"$HA_DIR/sync.lock"; flock -n 9
+  assert_fails bash -c 'source "$1"; HA_DIR="$2"; ha_lock sync' _ "$REPO_ROOT/deploy/ha/lib/ha.sh" "$HA_DIR"
+  exec 9>&-
+  bash -c 'source "$1"; HA_DIR="$2"; ha_lock sync' _ "$REPO_ROOT/deploy/ha/lib/ha.sh" "$HA_DIR"
 }
 test_ha_sql_uses_db_container() {
   _ha_env; use_stubs
