@@ -253,14 +253,77 @@ on the Local server runs automatically (the Local server stays read-only through
 
 Only the switch back is manual (6c), to avoid flapping.
 
-### 6c. Planned fail-back to the Local server (manual)
+### 6c. Planned fail-back to the Local server (manual, started from the UI)
 
-1. Confirm `role=standby` and replication lag 0.
-2. Short window (low traffic): stop staff UI and jobs on the VPS, wait for lag 0.
-3. Swap roles: Local `read_only=OFF` and replication stopped; VPS becomes a replica of Local again and
-   its `golden` site goes back to buffered mode.
-4. MikroTik: Local entry back to the top of `/radius`, DNS entries back to `172.16.17.17`.
-5. Start the Local stack (the role guard now sees Local first and writes `role=primary`).
+Started by an admin with the **Switch to Local server** button (6e); carried out by the host agent
+(6d). The VPS is never writable once step 3 starts:
+
+| Step | Action | VPS state |
+|---|---|---|
+| 1 | Staff UI on the VPS into maintenance mode ("Switching servers, back in a few minutes"); queue, scheduler, NMS and host crons stopped | UI closed, jobs off |
+| 2 | VPS `golden` site to **buffered mode** pointing at the Local server: logins continue from the VPS database, accounting goes to the detail file | no RADIUS writes to the DB |
+| 3 | VPS MariaDB `read_only=ON` | **nothing writable** |
+| 4 | Wait until the Local standby has applied every change (GTID equal, lag 0; timeout 5 min) | read-only |
+| 5 | Local: stop replication, `read_only=OFF`. VPS: becomes a replica of Local. MikroTik: Local entry back to the top of `/radius`, DNS entries back to `172.16.17.17` | replica of Local |
+| 6 | Local stack started (the role guard now sees Local first and writes `role=primary`); the VPS accounting buffer from step 2 drains into Local | normal secondary |
+| 7 | Checks: staff login, a customer login on Local, expired page; result recorded | — |
+
+**Failure handling:** if any of steps 1–5 fails, the agent stops, undoes what it did in reverse order
+(MikroTik back, VPS `read_only=OFF`, direct mode, jobs and UI back), leaves the VPS as primary and
+reports the error. There is never a moment with two writable databases or none left running.
+
+### 6d. Host agent `golden-ha-agent` (both servers)
+
+The UI never performs a switch itself (a switch stops the app it runs in). Same pattern as the
+existing RADIUS restart trigger (`RADIUS_RESTART_TRIGGER_PATH`):
+
+- The app writes a request file `ha-request.json` (`{action, requested_by, requested_at, nonce}`) to
+  a volume shared with the host, e.g. `/data/golden_billing/ha/` on the Local server and the
+  equivalent on the VPS.
+- `golden-ha-agent` (systemd path unit + service, root, on each server) picks the request up, checks
+  it is still allowed (the same preflight as the UI, re-evaluated on the host), runs
+  `failback-to-local.sh` or `promote-vps.sh`, and writes progress and the result to
+  `ha-status.json` plus an append-only `ha-history.log`.
+- One request at a time (lock file); a request older than 2 minutes is ignored.
+- The agent also publishes the live state for the UI every 30 s to `ha-state.json`: role of each
+  server, replication lag, tunnel up, MikroTik reachable, `/radius` order, last takeover time,
+  orphaned-write files and whether each was marked reviewed.
+
+### 6e. Settings → High Availability (frontend)
+
+New admin-only page under **Settings**, next to Deployment Guide. Shown on whichever server is
+primary.
+
+```
+High Availability
+─────────────────────────────────────────────────────────────
+ Primary: VPS (since 21 Dec 14:05, automatic takeover)
+ Local server: STANDBY · replication lag 0 s · tunnel up
+ MikroTik: reachable · RADIUS order: VPS, Local
+ Saved writes to review: orphaned-20261221-1402.sql  [Mark reviewed]
+
+ [ Switch to Local server ]     [ Take over now ] (disabled: VPS is primary)
+
+ History
+ 21 Dec 14:05  Automatic takeover (Local unreachable 3 min, MikroTik confirmed)
+ 21 Dec 14:31  Local re-synced from VPS, now standby
+─────────────────────────────────────────────────────────────
+```
+
+- **Switch to Local server** (fail-back, 6c): enabled only when the VPS is primary, the Local server is
+  `role=standby` with lag 0, the tunnel is up, the MikroTik is reachable and every orphaned-write file
+  is marked reviewed. Otherwise disabled with the reason shown.
+- **Take over now** (planned VPS takeover, e.g. Local maintenance): enabled only when the Local server
+  is primary and the VPS replica is current; runs the same `promote-vps.sh` as the automatic
+  takeover, after first putting the Local UI into maintenance and the Local database `read_only=ON`
+  so no write is lost.
+- Both buttons: confirmation dialog that requires typing `SWITCH TO LOCAL` / `TAKE OVER` and a fresh
+  2FA code; the request is logged with the admin's name.
+- After pressing, the page shows "Switch started; the system moves to the other server in about
+  5 minutes" (the current UI goes into maintenance); the outcome appears in History on the new primary.
+- **Mark reviewed** on an orphaned-write file records who reviewed it; the file can be downloaded
+  from the page.
+- Permission: admin role plus a new permission `manage_high_availability`.
 
 ### 7. Backups
 
@@ -310,6 +373,8 @@ disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool 
 - Expired-customer page served by whichever server is primary.
 - All Local-server state on `/data`.
 - reCAPTCHA off on the Local server until it has internet.
+- Fail-back is manual but started from **Settings → High Availability** (with a **Take over now**
+  button for planned VPS takeovers); a host agent carries it out, and the VPS is read-only during it.
 
 ## Open decisions (owner: user)
 
