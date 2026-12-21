@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS golden_ha.node_state (
   updated_at   TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT node_state_single_row CHECK (id = 1)
 ) ENGINE=InnoDB;
+-- When desired_role was set: the Local guard honours desired_role='primary' for 10 minutes only.
+ALTER TABLE golden_ha.node_state ADD COLUMN IF NOT EXISTS desired_at TIMESTAMP NULL DEFAULT NULL AFTER desired_role;
 
 CREATE TABLE IF NOT EXISTS golden_ha.peer_requests (
   id         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

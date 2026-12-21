@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Role guard, run every minute by golden-role-guard.timer on both servers.
 # The only place that starts/stops the guarded services and flips read_only. Never promotes on its
-# own: a standby becomes primary only when golden_ha.node_state.desired_role='primary'.
+# own: a standby becomes primary only when golden_ha.node_state.desired_role='primary' (set in the
+# last 10 minutes, desired_at).
 # Usage: role-guard.sh [--dry-run]
 set -uo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -38,7 +39,7 @@ read_only() {
 }
 write_state() { # <role> [clear-desired]
   local extra=""
-  [ "${2:-}" = clear ] && extra=", desired_role=NULL"
+  [ "${2:-}" = clear ] && extra=", desired_role=NULL, desired_at=NULL"
   act ha_sql_nolog "INSERT INTO golden_ha.node_state (id, role) VALUES (1, '$1') ON DUPLICATE KEY UPDATE role=VALUES(role)$extra, updated_at=NOW();" \
     || ha_log "WARN: golden_ha.node_state write failed (role $1)"
 }
@@ -88,6 +89,34 @@ maybe_resync() {
 
 marker="$(ha_role_get)"
 
+# Interrupted planned switch (failback-to-local.sh / takeover-planned.sh write HA_DIR/switch-intent and
+# hold lock "switch" for their whole run). Intent present + switch lock free = the switch process died.
+# The switch scripts move the marker off primary before their first irreversible step, so:
+#   marker primary -> nothing irreversible happened: maintenance off, intent removed, primary enforced below;
+#   anything else  -> enforced as the marker says (no writer here), intent kept for a human.
+INTENT="$HA_DIR/switch-intent"
+INTENT_ALERT="$HA_DIR/role-guard.intent.alert"
+if [ -f "$INTENT" ]; then
+  if ha_lock switch; then
+    ha_unlock switch
+    read -r i_script i_step i_started < "$INTENT" || true
+    i_msg="switch interrupted: ${i_script:-?} at step ${i_step:-?} (started ${i_started:-?})"
+    if [ "$marker" = primary ]; then i_msg="$i_msg; marker still primary: resuming as primary"
+    else i_msg="$i_msg; marker '$marker': held as is for a human (remove $INTENT when resolved)"; fi
+    if [ "$(cat "$INTENT_ALERT" 2>/dev/null)" != "$(cat "$INTENT")" ]; then
+      ha_alert crit "$i_msg"
+      cat "$INTENT" > "$INTENT_ALERT"
+    else
+      ha_log "$i_msg"
+    fi
+    if [ "$marker" = primary ]; then
+      act rm -f "$HA_DIR/maintenance" "$INTENT" "$INTENT_ALERT"
+    fi
+  fi
+else
+  rm -f "$INTENT_ALERT"
+fi
+
 if [ "$HA_SITE" = vps ]; then
   if [ "$marker" = primary ]; then
     enforce_primary
@@ -124,8 +153,18 @@ case "$first:$marker" in
     # The ovpn watchdog (ovpn-health.sh) follows the role marker by itself; nothing to do here.
     enforce_primary; write_state primary ;;
   local:standby|local:fenced|local:secondary)
-    drc=0
-    desired="$(ha_sql "SELECT desired_role FROM golden_ha.node_state WHERE id=1;" 2>/dev/null | head -n1; exit "${PIPESTATUS[0]}")" || drc=$?
+    drc=0 fresh=0
+    # desired_role=primary is honoured only when set (become_primary) within the last 10 minutes.
+    dline="$(ha_sql "SELECT desired_role, IF(desired_at IS NOT NULL AND desired_at > NOW() - INTERVAL 10 MINUTE, 1, 0) FROM golden_ha.node_state WHERE id=1;" 2>/dev/null | head -n1; exit "${PIPESTATUS[0]}")" || drc=$?
+    IFS=$'\t' read -r desired fresh <<<"$dline"
+    if [ "$drc" -eq 0 ] && [ "$desired" = primary ] && [ "$fresh" != 1 ]; then
+      if act ha_sql_nolog "UPDATE golden_ha.node_state SET desired_role=NULL, desired_at=NULL WHERE id=1;"; then
+        ha_alert crit "stale fail-back request cleared: desired_role=primary was older than 10 minutes (or had no time); Local not promoted"
+      else
+        ha_log "WARN: clearing the stale desired_role failed; it is not honoured"
+      fi
+      desired=stale
+    fi
     if [ "$drc" -ne 0 ]; then
       ha_log "WARN: desired_role read failed (exit $drc); staying $marker"
       cond="$(cat "$ALERT_STATE" 2>/dev/null)"   # unknown condition: keep the dedupe state as it is

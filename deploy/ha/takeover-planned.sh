@@ -7,11 +7,13 @@
 #   3 wait until the VPS replica is current: both threads Yes, lag 0 and VPS gtid_slave_pos = Local
 #     gtid_binlog_pos (every HA_POLL=5 s, up to HA_LAG_TIMEOUT=300 s; undo on timeout)
 #   4 VPS peer request promote (the VPS agent runs promote-vps.sh --reason planned)
-#   5 wait for the VPS to be writable (VPS @@read_only=0); then Local marker fenced, guard lock released,
+#   5 wait for the VPS to be writable (VPS @@read_only=0); then (marker already fenced) guard lock released,
 #     guard run (stops the Local stack), maintenance flag removed. The guard keeps Local fenced and
 #     re-syncs it from the VPS once the MikroTik lists the VPS first.
-# The role-guard lock is held from the start until the VPS is seen writable: the minute guard would
-# otherwise put read_only=OFF back on Local's primary marker (two writers).
+# The role-guard lock is held from the start until the VPS is seen writable (or undo / budget end),
+# lock "switch" for the whole run, and HA_DIR/switch-intent records the step (role-guard.sh alerts on a
+# dead switch). desired_role is cleared at the start; the marker is set to fenced BEFORE the promote
+# request is inserted, so a crash never reopens Local next to a promoted VPS; undo restores primary.
 # Undo: before the promote request (steps 1-3) the normal reverse. After it only when the VPS request is
 # done with a non-ok result AND the VPS is read-only. Otherwise, after HA_PROMOTE_BUDGET (900 s), a crit
 # alert and Local stays read-only in maintenance with the marker fenced: no writer is safer than two.
@@ -43,32 +45,40 @@ refuse() { sw_status failed 0 "planned takeover refused: $*"; exit 1; }
 [ "$HA_SITE" = local ] || refuse "HA_SITE=$HA_SITE (Local only)"
 [ "$(ha_role_get)" = primary ] || refuse "the Local role is '$(ha_role_get)', not primary"
 ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-30}" || refuse "the role guard is busy"
+ha_lock switch || refuse "another switch is running"
 [ "$(ha_role_get)" = primary ] || refuse "the Local role is '$(ha_role_get)', not primary"
+# A leftover fail-back request must not promote Local again once it is fenced (step 4).
+sw_act ha_sql_nolog "UPDATE golden_ha.node_state SET desired_role=NULL, desired_at=NULL WHERE id=1;" >/dev/null \
+  || refuse "cannot clear golden_ha.node_state.desired_role"
 
-D_MAINT=0 D_RO=0
+D_MAINT=0 D_RO=0 D_FENCED=0
 
 # fence_local: Local must stay read-only once this script lets go of the guard lock. A missing marker
 # is also never opened by the guard.
 fence_local() {
   [ "$SW_DRY" = 1 ] && { ha_log "DRY: ha_role_set fenced"; return 0; }
-  ha_role_set fenced || rm -f "$HA_DIR/role" \
-    || sw_alert crit "planned takeover: cannot write the Local role marker: stop the Local role guard by hand"
+  ha_role_set fenced || rm -f "$HA_DIR/role"
 }
 
 # undo <step> <message>: Local was never released to the VPS: back to a writable Local primary.
 undo() {
   ha_log "step $1 failed: $2"
+  if [ "$D_FENCED" = 1 ] && [ "$SW_DRY" = 0 ]; then
+    ha_role_set primary || sw_alert crit "planned takeover undo: cannot restore the Local role marker to primary: Local stays read-only until it is set by hand"
+  fi
   if [ "$D_RO" = 1 ]; then
     sw_act ha_sql_nolog "SET GLOBAL read_only=OFF;" >/dev/null \
       || sw_alert crit "planned takeover undo: SET GLOBAL read_only=OFF failed on Local; the role guard retries every minute"
   fi
   [ "$D_MAINT" = 1 ] && sw_act rm -f "$HA_DIR/maintenance"
+  sw_intent_clear
   ha_unlock role-guard
   sw_alert crit "planned takeover failed at step $1 ($2): undone, Local is still primary"
   sw_status failed "$1" "planned takeover failed at step $1: $2; undone, Local is still primary"
   exit 1
 }
 
+sw_intent_start
 sw_status running 1 "maintenance page on"
 D_MAINT=1; sw_act touch "$HA_DIR/maintenance" || undo 1 "cannot create the maintenance flag"
 
@@ -109,9 +119,12 @@ fi
 BUDGET="${HA_PROMOTE_BUDGET:-900}"
 sw_status running 4 "asking the VPS to take over"
 TOKEN="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+# Fenced BEFORE the request exists: if this process dies from here on, Local's guard keeps it down.
+D_FENCED=1
+fence_local || undo 4 "cannot set the Local role marker to fenced"
 if [ "$SW_DRY" = 1 ]; then
   ha_log "DRY: peer request promote; wait up to ${BUDGET}s for the VPS @@read_only=0"
-  ha_log "DRY: ha_role_set fenced; release the role-guard lock; $GUARD; rm -f $HA_DIR/maintenance"
+  ha_log "DRY: release the role-guard lock; $GUARD; rm -f $HA_DIR/maintenance"
   sw_status done 5 "dry run complete"
   exit 0
 fi
@@ -122,11 +135,11 @@ end=$((SECONDS + BUDGET))
 while :; do
   vro="$(ha_peer_sql "SELECT @@read_only;" 2>/dev/null | head -n1 | tr -d '[:space:]')" || vro=""
   if [ "$vro" = 0 ]; then
-    ha_log "the VPS is writable: fencing Local"
-    fence_local
+    ha_log "the VPS is writable; Local stays fenced"
     ha_unlock role-guard
     "$GUARD" || ha_log "WARN: role guard failed; the next run retries"
     rm -f "$HA_DIR/maintenance"
+    sw_intent_clear
     sw_status done 5 "the VPS is primary; Local is fenced and re-syncs from the VPS"
     exit 0
   fi
@@ -140,8 +153,7 @@ while :; do
       fi ;;
   esac
   if [ "$SECONDS" -ge "$end" ]; then
-    fence_local
-    ha_unlock role-guard
+    ha_unlock role-guard   # the marker is fenced: the guard keeps Local read-only; intent kept
     sw_alert crit "planned takeover: the VPS did not become writable within ${BUDGET}s (request '$r', VPS read_only '${vro:-?}'). Local is read-only in maintenance (marker fenced) and NO Golden database is writable; manual action needed: promote the VPS (promote-vps.sh --reason manual) or, if it is certainly read-only, set Local back to primary"
     sw_status failed 5 "the VPS did not become writable within ${BUDGET}s; Local left read-only in maintenance; manual action needed"
     exit 3

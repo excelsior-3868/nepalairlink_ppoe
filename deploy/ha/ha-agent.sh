@@ -52,7 +52,7 @@ pr_become_primary() { # Local: stop replicating and ask the guard to promote (it
   if grep -q '^ *Slave_IO_Running:' <<<"$st"; then
     ha_sql "STOP SLAVE; RESET SLAVE ALL;" >/dev/null || { PR_RESULT="error: STOP SLAVE/RESET SLAVE ALL failed"; return; }
   fi
-  ha_sql_nolog "UPDATE golden_ha.node_state SET desired_role='primary' WHERE id=1;" >/dev/null \
+  ha_sql_nolog "UPDATE golden_ha.node_state SET desired_role='primary', desired_at=NOW() WHERE id=1;" >/dev/null \
     || { PR_RESULT="error: desired_role update failed"; return; }
   rm -f "$HA_DIR/maintenance"   # left by a planned takeover; the guard starts the web next
   ha_log "become_primary: replication stopped, desired_role=primary"
@@ -70,7 +70,7 @@ pr_resume_replica() {
   ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-30}" || { PR_RESULT="error: role guard busy"; return; }
   role="$(ha_role_get)"
   if [ "$role" = primary ]; then ha_unlock role-guard; PR_RESULT="refused: local is primary"; return; fi
-  if ! ha_sql_nolog "UPDATE golden_ha.node_state SET desired_role=NULL WHERE id=1;" >/dev/null; then
+  if ! ha_sql_nolog "UPDATE golden_ha.node_state SET desired_role=NULL, desired_at=NULL WHERE id=1;" >/dev/null; then
     ha_unlock role-guard; PR_RESULT="error: desired_role update failed"; return
   fi
   ha_sql_nolog "SET GLOBAL read_only=ON;" >/dev/null || ha_log "WARN: SET GLOBAL read_only=ON failed"
@@ -222,6 +222,12 @@ rc=0
 "$CMD" "${args[@]}" || rc=$?
 ha_log "$ACTION finished with exit $rc"
 [ "$SW_DRY" = 1 ] && exit 0
+# 0 done, 1 refused or undone: the script reported it. Anything else (3 = stopped with no writer, or a
+# crash/kill) may have left maintenance on or no writable database.
+case "$rc" in
+  0|1) ;;
+  *) ha_alert crit "$ACTION ended abnormally (exit $rc): check ha-status.json, ha-history.log, the role markers and the maintenance flag on both servers" ;;
+esac
 # The script normally writes the final state itself; fill it in if it did not (crash, refusal by hand).
 state="$(ha_json_get "$HA_DIR/ha-status.json" state)" || state=""
 snonce="$(ha_json_get "$HA_DIR/ha-status.json" nonce)" || snonce=""

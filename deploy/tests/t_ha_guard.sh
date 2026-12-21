@@ -40,7 +40,12 @@ EOT
     down)  echo 28 > "$TMP/stub.curl.rc" ;;
   esac
   # docker stub: every `exec -i` SQL read (desired_role) answers this.
-  echo "${4:-NULL}" > "$TMP/stub.docker.out"
+  # primary = a fresh fail-back request (desired_at within 10 min), stale = primary older than that.
+  case "${4:-NULL}" in
+    primary) printf 'primary\t1\n' > "$TMP/stub.docker.out" ;;
+    stale)   printf 'primary\t0\n' > "$TMP/stub.docker.out" ;;
+    *)       echo "${4:-NULL}" > "$TMP/stub.docker.out" ;;
+  esac
   use_stubs
   export PATH="$TMP/bin:$PATH"
 }
@@ -349,4 +354,57 @@ test_guard_unknown_marker_never_resyncs() {
   _guard_run
   assert_eq "$(_launches)" ""
   assert_not_contains "$(cat "$TMP/order.log" 2>/dev/null)" "-uha_admin"
+}
+
+# --- desired_at freshness (Task 13 fix) --------------------------------------------------------------
+test_guard_stale_desired_role_not_honoured_and_cleared() {
+  _guard_env local standby local stale
+  _guard_run
+  assert_not_contains "$(_calls)" "up -d"
+  assert_eq "$(cat "$HA_DIR/role")" standby
+  s="$(cat "$TMP/docker.stdin.all")"
+  assert_contains "$s" "desired_at > NOW() - INTERVAL 10 MINUTE"
+  assert_contains "$s" "SET SESSION sql_log_bin=0; UPDATE golden_ha.node_state SET desired_role=NULL, desired_at=NULL WHERE id=1;"
+  assert_not_contains "$s" "read_only=OFF"
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "crit stale fail-back request cleared"
+}
+test_guard_fresh_desired_role_honoured_and_cleared() {
+  _guard_env local fenced local primary
+  _guard_run
+  assert_contains "$(_calls)" "up -d"
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "desired_role=NULL, desired_at=NULL"
+  assert_not_contains "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" "stale"
+}
+
+# --- interrupted switch (switch-intent) ----------------------------------------------------------------
+test_guard_interrupted_switch_marker_primary_resumes_primary() {
+  _guard_env vps primary vps
+  echo "failback-to-local.sh 2 2026-12-22T10:00:00Z" > "$HA_DIR/switch-intent"
+  touch "$HA_DIR/maintenance"
+  _guard_run
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "crit switch interrupted: failback-to-local.sh at step 2"
+  [ ! -e "$HA_DIR/maintenance" ]; [ ! -e "$HA_DIR/switch-intent" ]
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=OFF"
+  assert_contains "$(_calls)" "golden_buffered fail"
+  assert_contains "$(_calls)" "up -d"
+}
+test_guard_interrupted_switch_marker_not_primary_holds() {
+  _guard_env vps secondary local
+  echo "failback-to-local.sh 5 2026-12-22T10:00:00Z" > "$HA_DIR/switch-intent"
+  touch "$HA_DIR/maintenance"
+  _guard_run; _guard_run
+  assert_eq "$(grep -c "switch interrupted" "$HA_DIR/ha-alerts.log")" 1    # deduped
+  assert_file "$HA_DIR/maintenance"; assert_file "$HA_DIR/switch-intent"
+  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "read_only=OFF"
+  assert_not_contains "$(_calls)" "up -d"
+}
+test_guard_running_switch_is_not_interrupted() {
+  _guard_env vps secondary local
+  echo "failback-to-local.sh 6 2026-12-22T10:00:00Z" > "$HA_DIR/switch-intent"
+  exec 8>"$HA_DIR/switch.lock"; flock -n 8
+  _guard_run
+  exec 8>&-
+  assert_not_contains "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" "switch interrupted"
+  assert_file "$HA_DIR/switch-intent"
 }

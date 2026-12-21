@@ -13,8 +13,9 @@
 #   6 marker secondary, buffered accounting replays into Local (sql_golden_primary alive), guard lock
 #     released and the guard run (stops the VPS stack), maintenance flag removed
 #   7 best-effort check that Local reports node_state.role=primary (HA_CHECK_TIMEOUT=120 s); recorded only
-# The role-guard lock is held from the start until the marker is secondary: the minute guard would
-# otherwise put read_only=OFF back on a primary marker (two writers).
+# The role-guard lock is held from the start until step 6 (or the end of an undo), lock "switch" for the whole run,
+# and HA_DIR/switch-intent records the step (role-guard.sh alerts on a dead switch). The VPS marker is
+# set to secondary before step 3, so a crash from there on never reopens the VPS; undo restores primary.
 # A failure in steps 1-5 undoes what was done (undo below). Exit 0 done; 1 refused, or failed and undone
 # (VPS still primary); 3 stopped with no writable database (VPS marker secondary): manual action needed.
 set -uo pipefail
@@ -47,6 +48,7 @@ refuse() { sw_status failed 0 "fail-back refused: $*"; exit 1; }
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"
 [ -n "${REPL_GOLDEN_PASSWORD:-}" ] || refuse "REPL_GOLDEN_PASSWORD is not set"
 ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-30}" || refuse "the role guard is busy"
+ha_lock switch || refuse "another switch is running"
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"
 # Local's guard promotes it as soon as the MikroTik lists it first and desired_role=primary: it must
 # list the VPS first until the very last action of step 5.
@@ -55,7 +57,7 @@ rc=0; first="$(mt_radius_first)" || rc=$?
 [ "$first" = vps ] || refuse "the MikroTik lists '$first' first, expected the VPS"
 
 # What has been done (set before each action, so a half-done action is undone too).
-D_MAINT=0 D_JOBS=0 D_BUF=0 D_RO=0 BP_SENT=0 D_REPL=0 D_DNS=0 D_MOVE=0 MOVE_FIRST=""
+D_MAINT=0 D_JOBS=0 D_BUF=0 D_MARK=0 D_RO=0 BP_SENT=0 D_REPL=0 D_DNS=0 D_MOVE=0 MOVE_FIRST=""
 FAIL_STEP="" FAIL_MSG=""
 
 start_replication() { # the VPS becomes a replica of Local; histories are equal (step 4), no re-seed
@@ -85,6 +87,7 @@ finish() {
   sw_status running 7 "checking that Local reports primary"
   if [ "$SW_DRY" = 1 ]; then
     ha_log "DRY: wait up to ${HA_CHECK_TIMEOUT:-120}s for Local node_state.role=primary"
+    sw_intent_clear
     sw_status done 7 "dry run complete"
     exit 0
   fi
@@ -95,6 +98,7 @@ finish() {
     [ "$SECONDS" -ge "$end" ] && break
     sleep "$POLL"
   done
+  sw_intent_clear
   if [ "$lr" = primary ]; then
     ha_log "check: Local reports primary"
     sw_alert warn "Golden is back on the Local server (planned fail-back): use http://172.16.17.17"
@@ -147,6 +151,10 @@ reopen() {
   if [ "$D_DNS" = 1 ]; then
     sw_act mt_dns_set "$DNS_NAME" "$VPS_IP" || sw_alert crit "fail-back undo: could not set MikroTik DNS $DNS_NAME back to $VPS_IP"
   fi
+  # Back to primary before the database opens: a crash from here on resumes the VPS as primary (guard).
+  if [ "$D_MARK" = 1 ] && [ "$SW_DRY" = 0 ]; then
+    ha_role_set primary || sw_alert crit "fail-back undo: cannot restore the VPS role marker to primary: the VPS stays read-only until it is set by hand"
+  fi
   if [ "$D_RO" = 1 ]; then
     sw_act ha_sql_nolog "SET GLOBAL read_only=OFF;" >/dev/null \
       || sw_alert crit "fail-back undo: SET GLOBAL read_only=OFF failed on the VPS; the role guard retries every minute"
@@ -161,6 +169,7 @@ reopen() {
     sw_act ha_compose --profile jobs up -d --no-deps $JOBS || ha_log "WARN: compose up of $JOBS failed; the role guard retries"
   fi
   [ "$D_MAINT" = 1 ] && sw_act rm -f "$HA_DIR/maintenance"
+  sw_intent_clear
   ha_unlock role-guard
   sw_alert crit "fail-back to Local failed at step $FAIL_STEP ($FAIL_MSG): undone, the VPS is still primary"
   sw_status failed "$FAIL_STEP" "fail-back failed at step $FAIL_STEP: $FAIL_MSG; undone, the VPS is still primary"
@@ -192,6 +201,7 @@ roll_forward() {
 }
 
 # --- Steps 1-5 -------------------------------------------------------------------------------------------
+sw_intent_start
 sw_status running 1 "maintenance page on, VPS jobs stopped"
 D_MAINT=1; sw_act touch "$HA_DIR/maintenance" || fail 1 "cannot create the maintenance flag"
 # shellcheck disable=SC2086
@@ -204,6 +214,11 @@ for cmd in "set module status golden_buffered alive" "set module status sql_gold
 done
 
 sw_status running 3 "VPS database read-only"
+# The marker goes to secondary BEFORE anything irreversible: if this process dies from here on, the
+# VPS guard keeps the VPS read-only instead of reopening it next to a promoted Local.
+D_MARK=1
+if [ "$SW_DRY" = 1 ]; then ha_log "DRY: ha_role_set secondary"
+else ha_role_set secondary || fail 3 "cannot set the VPS role marker to secondary"; fi
 D_RO=1
 sw_act ha_sql_nolog "SET GLOBAL read_only=ON;" >/dev/null || fail 3 "SET GLOBAL read_only=ON failed"
 if [ "$SW_DRY" = 0 ]; then

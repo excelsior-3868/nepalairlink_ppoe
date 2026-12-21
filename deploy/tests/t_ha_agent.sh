@@ -124,6 +124,19 @@ test_agent_switch_failure_is_reported() {
   assert_eq "$(_status_field state)" failed
   assert_contains "$(_status_field message)" "manual"
 }
+test_agent_abnormal_exit_alerts_crit() {
+  for rc in 3 137; do
+    rm -rf "$TMP/ha" "$TMP/bin"; _agent_env vps primary; _req switch_to_local
+    echo "$rc" > "$TMP/failback.rc"
+    _agent_run
+    assert_contains "$(_alerts)" "crit switch_to_local ended abnormally (exit $rc)"
+    assert_eq "$(_status_field state)" failed
+  done
+  rm -rf "$TMP/ha" "$TMP/bin"; _agent_env vps primary; _req switch_to_local
+  echo 1 > "$TMP/failback.rc"
+  _agent_run
+  assert_not_contains "$(_alerts)" "abnormally"
+}
 test_agent_take_over_preflight_requires_current_vps_replica() {
   _agent_env local primary; _req take_over
   _rule db.rules '*' 'peer-sql: SHOW SLAVE STATUS*' 0 "$(_slave_status Yes No 0)"
@@ -175,7 +188,7 @@ test_peer_request_become_primary_sets_desired_role() {
   _pending 5 become_primary 3
   _agent_run --peer-requests
   _before 'local-sql: STOP SLAVE; RESET SLAVE ALL;' "UPDATE golden_ha.node_state SET desired_role='primary'"
-  _before "UPDATE golden_ha.node_state SET desired_role='primary'" "done_at=NOW(), result='ok' WHERE id=5"
+  _before "UPDATE golden_ha.node_state SET desired_role='primary', desired_at=NOW() WHERE id=1;" "done_at=NOW(), result='ok' WHERE id=5"
   assert_contains "$(grep "desired_role='primary'" "$TMP/order.log")" "sql_log_bin=0"
   assert_contains "$(grep "WHERE id=5" "$TMP/order.log")" "sql_log_bin=0"
   assert_not_contains "$(_ol)" "read_only=OFF"
@@ -202,7 +215,7 @@ test_peer_request_resume_replica() {
   _agent_env local standby
   _pending 6 resume_replica 2
   _agent_run --peer-requests
-  _before "desired_role=NULL" 'CHANGE MASTER TO'
+  _before "desired_role=NULL, desired_at=NULL" 'CHANGE MASTER TO'
   _before 'SET GLOBAL read_only=ON' 'CHANGE MASTER TO'
   _before 'CHANGE MASTER TO' "result='ok' WHERE id=6"
   c="$(grep 'CHANGE MASTER' "$TMP/order.log")"
@@ -292,4 +305,13 @@ test_agent_units() {
   assert_contains "$(cat "$s")" "ExecStart=/opt/golden-ha/deploy/ha/ha-agent.sh"
   t="$(sed -n 's/^TimeoutStartSec=//p' "$s")"
   [ "$t" -ge 1500 ] || { echo "    TimeoutStartSec $t too short for a planned takeover"; return 1; }
+}
+test_peer_request_late_become_primary_after_resume_expires() {
+  # Undone fail-back: resume_replica ran; a become_primary row that only arrives now is too old to run.
+  _agent_env local standby
+  _pending 12 become_primary 130
+  _agent_run --peer-requests
+  assert_contains "$(grep 'WHERE id=12' "$TMP/order.log")" "result='expired'"
+  assert_not_contains "$(_ol)" "desired_role='primary'"
+  assert_not_contains "$(_ol)" "STOP SLAVE"
 }

@@ -8,6 +8,11 @@
 #   $TMP/bin/curl    a stateful MikroTik: $TMP/mt.first (local|vps) and $TMP/mt.dns, changed by
 #                    POST radius/move and PATCH ip/dns/static/*A. $TMP/mt.rules injects answers,
 #                    $TMP/mt.down makes every call fail (exit 28), $TMP/mt.on-move = error|lost|down.
+#   Crash: $TMP/crash-on holds a substring; the first docker/curl call whose order.log line contains it
+#   kills its whole session (run the script under `setsid -w`; `timeout` makes process groups of its own),
+#   the session leader (the switch script) first so it cannot run on, right after the call took effect.
+#   FAKE_LOG / FAKE_DB_RULES override order.log / db.rules (a second site's guard in the same test).
+#   "[role=X]" is appended to docker lines while $HA_DIR/role exists.
 #   $TMP/bin/sleep   instant; with $TMP/run-guard-in-sleep it runs the real role guard once and
 #                    records its exit code and the number of calls it made (guard-during.*).
 # _rule <file> <count|*> <glob> <rc> [output]: append a rule; the LAST matching rule wins, a counted
@@ -44,6 +49,15 @@ for i in range(len(lines) - 1, -1, -1):
         sys.exit(int(rc))
 sys.exit(99)
 EOT
+  # Kills the session only when its leader is a switch script started by a test under setsid.
+  cat > "$TMP/bin/fake-crash" <<'EOT'
+#!/usr/bin/env bash
+sid="$(ps -o sid= -p $$ | tr -d ' ')"
+case "$(tr '\0' ' ' < "/proc/$sid/cmdline" 2>/dev/null)" in
+  *failback-to-local.sh*|*takeover-planned.sh*) kill -KILL "$sid"; pkill -KILL -s "$sid" ;;
+  *) echo "fake-crash: session leader is not a switch script, not killing" >&2; exit 1 ;;
+esac
+EOT
   cat > "$TMP/bin/docker" <<'EOT'
 #!/usr/bin/env bash
 echo "docker $*" >> "$TMP/calls.log"
@@ -54,9 +68,14 @@ case " $* " in *" -h "*) tgt=peer ;; esac
 case " $* " in *" radmin "*) tgt=radmin ;; *" compose "*) tgt=compose ;; esac
 if [ -n "$sql" ]; then key="$tgt-sql: $(printf '%s' "$sql" | tr '\n' ' ')"; else key="$tgt: $*"; fi
 m=""; [ -e "$HA_DIR/maintenance" ] && m=" [maint]"
-echo "$key$m" >> "$TMP/order.log"
-fake-answer "$TMP/db.rules" "$key"; rc=$?
+[ -e "$HA_DIR/role" ] && m="$m [role=$(cat "$HA_DIR/role")]"
+echo "$key$m" >> "${FAKE_LOG:-$TMP/order.log}"
+out="$(fake-answer "${FAKE_DB_RULES:-$TMP/db.rules}" "$key")"; rc=$?
 [ "$rc" = 99 ] && rc=0
+[ -n "$out" ] && printf '%s\n' "$out"
+if [ -f "$TMP/crash-on" ] && [ ! -e "$TMP/crashed" ]; then
+  case "$key" in *"$(cat "$TMP/crash-on")"*) echo "$key" > "$TMP/crashed"; echo "CRASH" >> "${FAKE_LOG:-$TMP/order.log}"; fake-crash ;; esac
+fi
 exit "$rc"
 EOT
   cat > "$TMP/bin/curl" <<'EOT'
@@ -74,7 +93,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 p="${url#*/rest/}"; key="$m $p"
-echo "mt: $key${d:+ $d}" >> "$TMP/order.log"
+line="mt: $key${d:+ $d}"
+echo "$line" >> "${FAKE_LOG:-$TMP/order.log}"
+crash_check() {
+  if [ -f "$TMP/crash-on" ] && [ ! -e "$TMP/crashed" ]; then
+    case "$line" in *"$(cat "$TMP/crash-on")"*) echo "$line" > "$TMP/crashed"; echo "CRASH" >> "${FAKE_LOG:-$TMP/order.log}"; fake-crash ;; esac
+  fi
+}
+trap crash_check EXIT
 [ -e "$TMP/mt.down" ] && exit 28
 out="$(fake-answer "$TMP/mt.rules" "$key")"; rc=$?
 if [ "$rc" != 99 ]; then printf '%s\n' "$out"; exit "$rc"; fi
@@ -116,7 +142,7 @@ EOT
 #!/usr/bin/env bash
 echo "fake-guard role=$(cat "$HA_DIR/role")" >> "$TMP/order.log"
 EOT
-  chmod +x "$TMP/bin/fake-answer" "$TMP/bin/docker" "$TMP/bin/curl" "$TMP/bin/sleep" "$TMP/bin/fake-guard"
+  chmod +x "$TMP/bin/fake-crash" "$TMP/bin/fake-answer" "$TMP/bin/docker" "$TMP/bin/curl" "$TMP/bin/sleep" "$TMP/bin/fake-guard"
   export PATH="$TMP/bin:$PATH" HA_GUARD_CMD="$TMP/bin/fake-guard"
 }
 

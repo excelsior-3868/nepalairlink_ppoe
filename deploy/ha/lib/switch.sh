@@ -11,11 +11,31 @@ sw_act() { if [ "$SW_DRY" = 1 ]; then ha_log "DRY: $*"; else "$@"; fi; }
 # sw_alert <warn|crit> <msg>: ha_alert, or "DRY: alert ..." under --dry-run.
 sw_alert() { if [ "$SW_DRY" = 1 ]; then ha_log "DRY: alert $*"; else ha_alert "$@"; fi; }
 
+# Switch intent: HA_DIR/switch-intent = "<script> <step> <started ISO8601>", written when a switch starts
+# and updated with every running step; removed when the switch finishes or its undo completes. A switch
+# also holds lock "switch" for its whole run. role-guard.sh treats intent present + lock free as an
+# interrupted switch (see there).
+SW_INTENT_SCRIPT="" SW_INTENT_STARTED=""
+sw_intent_start() {
+  SW_INTENT_SCRIPT="$HA_SCRIPT" SW_INTENT_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  sw_intent_step 0
+}
+sw_intent_step() {
+  [ "$SW_DRY" = 1 ] || [ -z "$SW_INTENT_SCRIPT" ] && return 0
+  local tmp="$HA_DIR/switch-intent.tmp.$$"
+  printf '%s %s %s\n' "$SW_INTENT_SCRIPT" "$1" "$SW_INTENT_STARTED" > "$tmp" && mv "$tmp" "$HA_DIR/switch-intent"
+}
+sw_intent_clear() {
+  [ "$SW_DRY" = 1 ] || rm -f "$HA_DIR/switch-intent"
+  SW_INTENT_SCRIPT=""
+}
+
 # sw_status <running|done|failed> <step> <message>: HA_DIR/ha-status.json (atomic), nonce from HA_NONCE,
-# plus one history line.
+# plus one history line; a running step also updates the switch intent.
 sw_status() {
   ha_log "status $1 (step $2): $3"
   [ "$SW_DRY" = 1 ] && return 0
+  [ "$1" = running ] && sw_intent_step "$2"
   local tmp="$HA_DIR/ha-status.json.tmp.$$"
   SW_STATE="$1" SW_STEP="$2" SW_MSG="$3" python3 -c 'import json,os,time
 print(json.dumps({"state":os.environ["SW_STATE"],"step":os.environ["SW_STEP"],"message":os.environ["SW_MSG"],

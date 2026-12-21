@@ -368,3 +368,175 @@ test_planned_takeover_dry_run_changes_nothing() {
   assert_eq "$(cat "$HA_DIR/role")" primary
   assert_contains "$(cat "$TMP/to.out")" DRY
 }
+
+# --- Task 13 fix round 1: markers move before the irreversible steps; crash-safety ------------------
+test_failback_marker_secondary_before_read_only_on_and_restored_by_undo() {
+  _fb_env
+  _fb_run
+  assert_contains "$(grep 'SET GLOBAL read_only=ON' "$TMP/order.log" | head -n1)" "[role=secondary]"
+  assert_contains "$(grep 'golden_buffered alive' "$TMP/order.log" | head -n1)" "[role=primary]"
+  rm -rf "$TMP/ha" "$TMP/bin"; _fb_env
+  _rule db.rules '*' 'peer-sql: SHOW SLAVE STATUS*' 0 "$(_slave_status Yes Yes 5)"
+  _fb_run
+  assert_contains "$(grep 'SET GLOBAL read_only=OFF' "$TMP/order.log" | tail -n1)" "[role=primary]"
+}
+test_failback_intent_written_and_removed() {
+  _fb_env
+  _fb_run
+  [ ! -e "$HA_DIR/switch-intent" ]
+  assert_contains "$(cat "$HA_DIR/ha-history.log")" "step 5"
+  rm -rf "$TMP/ha" "$TMP/bin"; _fb_env
+  _rule db.rules '*' 'peer-sql: SHOW SLAVE STATUS*' 0 "$(_slave_status Yes Yes 5)"
+  _fb_run
+  [ ! -e "$HA_DIR/switch-intent" ]                     # undo completed
+  rm -rf "$TMP/ha" "$TMP/bin"; _fb_env
+  echo down > "$TMP/mt.on-move"
+  _rule db.rules '*' 'peer-sql: *FROM golden_ha.peer_requests*resume_replica*' 0 pending
+  _fb_run
+  assert_eq "$(_fb_rc)" 3
+  assert_eq "$(cut -d' ' -f1,2 "$HA_DIR/switch-intent")" "failback-to-local.sh 5"   # kept for a human
+}
+test_planned_takeover_marker_fenced_before_promote_request() {
+  _to_env
+  _to_run
+  assert_contains "$(grep "VALUES ('promote'" "$TMP/order.log" | head -n1)" "[role=fenced]"
+  assert_contains "$(grep 'peer-sql: SHOW SLAVE STATUS' "$TMP/order.log" | head -n1)" "[role=primary]"
+  [ ! -e "$HA_DIR/switch-intent" ]
+  rm -rf "$TMP/ha" "$TMP/bin"; _to_env
+  _rule db.rules '*' 'peer-sql: SELECT @@read_only;*' 0 1
+  _rule db.rules '*' 'peer-sql: *FROM golden_ha.peer_requests*promote*' 0 'error: promote-vps exit 1'
+  _to_run
+  assert_eq "$(_to_rc)" 1
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  assert_contains "$(grep 'SET GLOBAL read_only=OFF' "$TMP/order.log" | tail -n1)" "[role=primary]"
+  [ ! -e "$HA_DIR/switch-intent" ]
+}
+test_planned_takeover_clears_desired_role_at_start() {
+  _to_env
+  _to_run
+  _before 'local-sql: SET SESSION sql_log_bin=0; UPDATE golden_ha.node_state SET desired_role=NULL, desired_at=NULL WHERE id=1;' 'SET GLOBAL read_only=ON'
+  rm -rf "$TMP/ha" "$TMP/bin"; _to_env
+  _rule db.rules '*' 'local-sql: *desired_role=NULL*' 1 ''
+  _to_run
+  assert_eq "$(_to_rc)" 1
+  assert_not_contains "$(_ol)" 'read_only=ON'
+  [ ! -e "$HA_DIR/maintenance" ]; [ ! -e "$HA_DIR/switch-intent" ]
+}
+
+# Crash matrix. _writable <log> <default 0|1>: 1 when the last SET GLOBAL read_only on that site's own DB
+# (local-sql lines) is OFF; <default> when it never changed.
+_writable() {
+  local l; l="$(grep '^local-sql: .*SET GLOBAL read_only=' "$1" 2>/dev/null | tail -n1)"
+  case "$l" in *read_only=OFF*) echo 1 ;; *read_only=ON*) echo 0 ;; *) echo "$2" ;; esac
+}
+GUARD_SH="$REPO_ROOT/deploy/ha/role-guard.sh"
+# After the crash the leader is dead at once, but its killed children (which inherited the lock fds)
+# may need a moment to exit: wait until both locks are free, as they are once a real crash is over.
+_locks_free() {
+  local l
+  for l in role-guard switch; do
+    flock -w 10 "$HA_DIR/$l.lock" true || { echo "    $l lock still held 10 s after the crash"; return 1; }
+  done
+}
+
+# _fb_crash <crash-substring> [setup]: run the fail-back until the fake kills it there, then the real
+# guards of both sites. Local is modelled with its own HA_DIR/log: standby, and a fresh
+# desired_role=primary once become_primary was sent (worst case: it ran).
+_fb_crash() {
+  rm -rf "$TMP/ha" "$TMP/bin" "$TMP/local" "$TMP"/crash* "$TMP/order.log" "$TMP"/*.rules "$TMP/mt."*
+  _fb_env; export HA_LAG_TIMEOUT=0
+  [ -n "${2:-}" ] && eval "$2"
+  echo "$1" > "$TMP/crash-on"
+  setsid -w bash "$FAILBACK" >"$TMP/fb.out" 2>&1 </dev/null || true
+  [ -e "$TMP/crashed" ] || { echo "    [$1] the switch never reached the crash point"; tail -5 "$TMP/fb.out"; return 1; }
+  rm -f "$TMP/crash-on"; _locks_free
+  bash "$GUARD_SH" >"$TMP/guard-vps.out" 2>&1 </dev/null
+  mkdir -p "$TMP/local/ha"; echo standby > "$TMP/local/ha/role"
+  sed -e 's/^HA_SITE=.*/HA_SITE=local/' -e "s|^HA_DIR=.*|HA_DIR=$TMP/local/ha|" "$TMP/ha.env" > "$TMP/local.env"
+  : > "$TMP/local.rules"
+  grep -q "VALUES ('become_primary'" "$TMP/order.log" && _rule local.rules '*' 'local-sql: *desired_role, IF(desired_at*' 0 'primary\t1'
+  HA_ENV="$TMP/local.env" FAKE_LOG="$TMP/local.log" FAKE_DB_RULES="$TMP/local.rules" bash "$GUARD_SH" >"$TMP/guard-local.out" 2>&1 </dev/null
+  local v l; v="$(_writable "$TMP/order.log" 1)"; l="$(_writable "$TMP/local.log" 0)"
+  [ $((v + l)) -le 1 ] || { echo "    [$1] two writers: VPS=$v Local=$l (MikroTik first=$(cat "$TMP/mt.first"), VPS role $(cat "$HA_DIR/role"))"; return 1; }
+  assert_contains "$(_alerts)" "crit switch interrupted: failback-to-local.sh at step" "[$1]"
+  echo "    [$1] VPS=$v Local=$l role=$(cat "$HA_DIR/role") mt=$(cat "$TMP/mt.first")" >> "$TMP/matrix.log"
+}
+test_failback_crash_at_every_step_never_two_writers() {
+  local lag="_rule db.rules '*' 'peer-sql: SHOW SLAVE STATUS*' 0 \"\$(_slave_status Yes Yes 5)\""
+  local moveerr="echo error > \"\$TMP/mt.on-move\""
+  _fb_crash "--profile jobs stop"
+  _fb_crash "golden_buffered alive"
+  _fb_crash "SET GLOBAL read_only=ON"
+  _fb_crash "peer-sql: SHOW SLAVE STATUS"
+  _fb_crash "VALUES ('become_primary'"
+  _fb_crash "CHANGE MASTER"
+  _fb_crash "mt: PATCH ip/dns/static"
+  _fb_crash "mt: POST radius/move"
+  _fb_crash "sql_golden_primary alive"
+  _fb_crash "peer-sql: SELECT role FROM golden_ha.node_state"
+  # inside the undo
+  _fb_crash "golden_buffered fail" "$lag"
+  _fb_crash "SET GLOBAL read_only=OFF" "$lag"
+  _fb_crash "VALUES ('resume_replica'" "$moveerr"
+  _fb_crash "local-sql: STOP SLAVE; RESET SLAVE ALL;" "$moveerr"
+  _fb_crash "mt: PATCH ip/dns/static/*A {\"address\":\"169.58.174.21\"}" "$moveerr"
+  cat "$TMP/matrix.log" >> "${HA_MATRIX_OUT:-/dev/null}"
+}
+test_failback_crash_before_marker_moves_resumes_vps_primary() {
+  _fb_crash "golden_buffered alive"
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  [ ! -e "$HA_DIR/maintenance" ]; [ ! -e "$HA_DIR/switch-intent" ]
+  assert_eq "$(_writable "$TMP/order.log" 1)" 1
+  assert_contains "$(sed '1,/^CRASH$/d' "$TMP/order.log")" "golden_buffered fail"
+}
+test_failback_crash_after_move_leaves_local_only_writer() {
+  _fb_crash "mt: POST radius/move"
+  assert_eq "$(_writable "$TMP/order.log" 1)" 0
+  assert_eq "$(_writable "$TMP/local.log" 0)" 1
+  assert_file "$HA_DIR/switch-intent"
+}
+
+# _to_crash <crash-substring> [setup]: the planned takeover until the crash, then the real Local guard
+# with the MikroTik still listing Local first (promote-vps has not moved it). The VPS is modelled as
+# writable once the promote request exists, unless the scenario marks it failed ($TMP/vps-failed).
+_to_crash() {
+  rm -rf "$TMP/ha" "$TMP/bin" "$TMP"/crash* "$TMP/order.log" "$TMP"/*.rules "$TMP/mt."* "$TMP/vps-failed"
+  _to_env
+  [ -n "${2:-}" ] && eval "$2"
+  echo "$1" > "$TMP/crash-on"
+  setsid -w bash "$TAKEOVER" >"$TMP/to.out" 2>&1 </dev/null || true
+  [ -e "$TMP/crashed" ] || { echo "    [$1] the switch never reached the crash point"; tail -5 "$TMP/to.out"; return 1; }
+  rm -f "$TMP/crash-on"; _locks_free
+  bash "$GUARD_SH" >"$TMP/guard-local.out" 2>&1 </dev/null
+  local v=0 l; l="$(_writable "$TMP/order.log" 1)"
+  grep -q "VALUES ('promote'" "$TMP/order.log" && [ ! -e "$TMP/vps-failed" ] && v=1
+  [ $((v + l)) -le 1 ] || { echo "    [$1] two writers: VPS=$v Local=$l (Local role $(cat "$HA_DIR/role"))"; return 1; }
+  assert_contains "$(_alerts)" "crit switch interrupted: takeover-planned.sh at step" "[$1]"
+  echo "    [$1] VPS=$v Local=$l role=$(cat "$HA_DIR/role")" >> "$TMP/matrix.log"
+}
+test_planned_takeover_crash_at_every_step_never_two_writers() {
+  local lag="_rule db.rules '*' 'peer-sql: *SELECT @@gtid_slave_pos*' 0 '0-10-899'"
+  local failed="touch \"\$TMP/vps-failed\"; _rule db.rules '*' 'peer-sql: SELECT @@read_only;*' 0 1; _rule db.rules '*' 'peer-sql: *FROM golden_ha.peer_requests*promote*' 0 'error: x'"
+  _to_crash "SET GLOBAL read_only=ON"
+  _to_crash "local-sql: SELECT @@read_only;"
+  _to_crash "peer-sql: SHOW SLAVE STATUS"
+  _to_crash "local-sql: SELECT @@gtid_binlog_pos"
+  _to_crash "VALUES ('promote'"
+  _to_crash "peer-sql: SELECT @@read_only;"
+  # inside the undo
+  _to_crash "SET GLOBAL read_only=OFF" "$lag"
+  _to_crash "SET GLOBAL read_only=OFF" "$failed"
+  cat "$TMP/matrix.log" >> "${HA_MATRIX_OUT:-/dev/null}"
+}
+test_planned_takeover_crash_after_request_keeps_local_down() {
+  _to_crash "VALUES ('promote'"
+  assert_eq "$(cat "$HA_DIR/role")" fenced
+  assert_eq "$(_writable "$TMP/order.log" 1)" 0
+  assert_file "$HA_DIR/switch-intent"; assert_file "$HA_DIR/maintenance"
+}
+test_planned_takeover_crash_before_fence_resumes_local_primary() {
+  _to_crash "peer-sql: SHOW SLAVE STATUS"
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  assert_eq "$(_writable "$TMP/order.log" 1)" 1
+  [ ! -e "$HA_DIR/maintenance" ]; [ ! -e "$HA_DIR/switch-intent" ]
+}
