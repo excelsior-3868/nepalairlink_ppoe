@@ -174,6 +174,7 @@ test_promote_lock_held_exits_zero() {
 test_promote_dry_run_changes_nothing() {
   _promote_env vps secondary
   echo "Slave_IO_Running: Yes" > "$TMP/stub.docker.out.1"
+  echo "HA_ALERT_WEBHOOK=https://hook.invalid/x" >> "$TMP/ha.env"
   _promote_run --reason manual --dry-run
   c="$(_pcalls)"
   assert_not_contains "$c" "RESET SLAVE"
@@ -182,4 +183,29 @@ test_promote_dry_run_changes_nothing() {
   assert_not_contains "$c" "rest/"
   assert_eq "$(cat "$HA_DIR/role")" secondary
   assert_contains "$(cat "$TMP/promote.out")" DRY
+  assert_contains "$(cat "$TMP/promote.out")" "DRY: alert crit Golden is now running"
+  [ ! -s "$HA_DIR/ha-alerts.log" ] || { echo "    dry-run wrote ha-alerts.log"; return 1; }
+  [ ! -e "$TMP/curl.args" ] || { echo "    dry-run called curl"; return 1; }
+}
+test_promote_crashed_after_reset_converges() {
+  # no replication, read_only=1, marker still secondary (guard re-fenced after a crash)
+  _promote_env vps secondary; _promote_router_ok
+  echo 1 > "$TMP/stub.docker.out"
+  _promote_run --reason auto
+  c="$(_pcalls)"
+  assert_not_contains "$c" "STOP SLAVE"
+  assert_not_contains "$c" "RESET SLAVE"
+  assert_not_contains "$c" "golden_ha.takeovers"
+  assert_contains "$c" "read_only=OFF"
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  assert_contains "$c" "up -d"
+}
+test_promote_read_only_failure_keeps_marker() {
+  _promote_env vps secondary; _promote_router_ok
+  echo "Slave_IO_Running: Yes" > "$TMP/stub.docker.out.1"
+  echo 1 > "$TMP/stub.docker.rc.6"                      # 6 SET read_only=OFF
+  local rc=0; _promote_run --reason auto || rc=$?
+  [ "$rc" -ne 0 ] || { echo "    expected non-zero exit"; return 1; }
+  assert_eq "$(cat "$HA_DIR/role")" secondary
+  assert_not_contains "$(_pcalls)" "up -d"
 }

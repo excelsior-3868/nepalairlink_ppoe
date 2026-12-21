@@ -27,6 +27,9 @@ ha_lock promote || { ha_log "another promote is running; nothing to do"; exit 0;
 
 act() { if [ "$DRY" = 1 ]; then ha_log "DRY: $*"; else "$@"; fi; }
 DNS_NAME=golden-disabled.nepalairlink.com
+ha_alert_real() { # under --dry-run nothing is written or posted
+  if [ "$DRY" = 1 ]; then ha_log "DRY: alert $*"; else ha_alert "$@"; fi
+}
 
 mt_update() { # radius order, then the disabled-page DNS name
   act mt_radius_make_first vps && act mt_dns_set "$DNS_NAME" "$VPS_IP"
@@ -41,30 +44,33 @@ if [ "$marker" != primary ]; then
   elif ! mt_export "$out"; then ha_log "WARN: MikroTik export failed, continuing"; rm -f "$out"; fi
 
   # Is the DB already promoted (no replication configured and writable)?
-  st="$(ha_slave_status 2>/dev/null)" || { ha_alert crit "promote: cannot read replication status, not promoting"; exit 1; }
+  st="$(ha_slave_status 2>/dev/null)" || { ha_alert_real crit "promote: cannot read replication status, not promoting"; exit 1; }
   ro="$(ha_sql "SELECT @@read_only;" 2>/dev/null | tr -d '[:space:]')" || ro=""
-  case "$ro" in 0|1) ;; *) ha_alert crit "promote: cannot read read_only, not promoting"; exit 1 ;; esac
-  db_done=0
-  if ! grep -q '^ *Slave_IO_Running:' <<<"$st" && [ "$ro" = 0 ]; then db_done=1; fi
+  case "$ro" in 0|1) ;; *) ha_alert_real crit "promote: cannot read read_only, not promoting"; exit 1 ;; esac
+  # Each sub-step is decided on its own so a rerun after a crash converges.
+  repl=0
+  grep -q '^ *Slave_IO_Running:' <<<"$st" && repl=1
 
-  # 2. Record the takeover (once).
-  if [ "$db_done" = 0 ]; then
+  # 2. Record the takeover, only when this run is the one breaking replication.
+  if [ "$repl" = 1 ]; then
     act ha_sql_nolog "INSERT INTO golden_ha.takeovers (gtid_slave_pos, gtid_binlog_pos, reason) VALUES (@@gtid_slave_pos, @@gtid_binlog_pos, '$REASON');" \
       || ha_log "WARN: takeover record failed"
-    # 3. Promote the database. A failure here leaves the marker alone.
-    for sql in "STOP SLAVE;" "RESET SLAVE ALL;" "SET GLOBAL read_only=OFF;"; do
-      act ha_sql_nolog "$sql" || { ha_alert crit "promote failed at '$sql': VPS NOT promoted"; exit 1; }
+    # 3a. Break replication first (single writer: read_only stays ON until it is gone).
+    for sql in "STOP SLAVE;" "RESET SLAVE ALL;"; do
+      act ha_sql_nolog "$sql" || { ha_alert_real crit "promote failed at '$sql': VPS NOT promoted"; exit 1; }
     done
   else
-    ha_log "database already promoted, skipping steps 2-3"
+    ha_log "replication already removed, skipping takeover record and STOP/RESET SLAVE"
   fi
+  # 3b. Always open the database; a failure leaves the marker alone.
+  act ha_sql_nolog "SET GLOBAL read_only=OFF;" || { ha_alert_real crit "promote failed at 'SET GLOBAL read_only=OFF': VPS NOT promoted"; exit 1; }
 
   # 4. Marker.
   [ "$DRY" = 1 ] || ha_role_set primary
 
   # 5. RADIUS direct mode, replay paused-state released into the local sql_golden.
   for cmd in "set module status golden_buffered fail" "set module status sql_golden_primary dead"; do
-    act ha_radmin "$cmd" || ha_alert crit "radmin '$cmd' failed: RADIUS may still buffer"
+    act ha_radmin "$cmd" || ha_alert_real crit "radmin '$cmd' failed: RADIUS may still buffer"
   done
 
   # 6. Start the stack via the role guard (the only starter of guarded services).
@@ -79,7 +85,7 @@ mt_ok=0
 mt_update && mt_ok=1
 
 # 8. Alert, before any retry wait so staff are told immediately.
-ha_alert crit "Golden is now running on the VPS: use https://golden.nepalairlink.com"
+ha_alert_real crit "Golden is now running on the VPS: use https://golden.nepalairlink.com"
 
 if [ "$mt_ok" = 0 ]; then
   attempt=1
@@ -89,6 +95,6 @@ if [ "$mt_ok" = 0 ]; then
     ha_log "MikroTik update retry $attempt"
     if mt_update; then mt_ok=1; break; fi
   done
-  [ "$mt_ok" = 1 ] || ha_alert crit "promote: MikroTik still not updated after $attempt attempts: move radius/DNS by hand"
+  [ "$mt_ok" = 1 ] || ha_alert_real crit "promote: MikroTik still not updated after $attempt attempts: move radius/DNS by hand"
 fi
 exit 0
