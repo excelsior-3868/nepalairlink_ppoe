@@ -2,7 +2,7 @@
 # Render deploy/ha/sql/golden_ha.sql (passwords from the environment) and apply it with ha_sql.
 #   REPL_GOLDEN_PASSWORD HA_ADMIN_PASSWORD RESYNC_GOLDEN_PASSWORD  must be set
 #   --print   print the rendered SQL instead of applying it
-# Applying needs the usual ha.env values (DB_CONTAINER, DB_ROOT_PASSWORD).
+# Applying needs DB_CONTAINER (ha.env); the root password is read inside the container.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

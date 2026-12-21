@@ -72,15 +72,37 @@ test_ha_lock_second_holder_fails() {
 test_ha_sql_uses_db_container() {
   _ha_env; use_stubs
   ha_sql "select 1"
-  assert_contains "$(cat "$TMP/calls.log")" "exec -i golden-db mariadb -uroot -prootpw -N -B -e select 1"
+  c="$(cat "$TMP/calls.log")"
+  assert_contains "$c" "exec -i golden-db sh -c"
+  assert_contains "$c" 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -B'
+  assert_not_contains "$c" rootpw
+  assert_not_contains "$c" "select 1"
+  assert_eq "$(cat "$TMP/docker.stdin")" "select 1"
+}
+test_ha_sql_nolog_prefixes_sql_log_bin() {
+  _ha_env; use_stubs
+  ha_sql_nolog "select 1"
+  assert_eq "$(cat "$TMP/docker.stdin")" "SET SESSION sql_log_bin=0; select 1"
+  assert_not_contains "$(cat "$TMP/calls.log")" "select 1"
 }
 test_ha_peer_sql_targets_vps_from_local() {
   _ha_env; use_stubs
   ha_peer_sql "select 2"
   c="$(cat "$TMP/calls.log")"
+  assert_contains "$c" "exec -i -e MYSQL_PWD golden-db mariadb"
   assert_contains "$c" "-h 172.21.0.1 -P 3308"
-  assert_contains "$c" "-uha_admin -padminpw"
+  assert_contains "$c" "-uha_admin"
   assert_contains "$c" "--connect-timeout=5"
+  assert_not_contains "$c" adminpw
+  assert_not_contains "$c" "select 2"
+  assert_eq "$(cat "$TMP/docker.stdin")" "select 2"
+  assert_eq "$(cat "$TMP/docker.env")" "MYSQL_PWD=adminpw"
+}
+test_ha_peer_sql_nolog_prefixes() {
+  _ha_env; use_stubs
+  ha_peer_sql_nolog "select 3"
+  assert_eq "$(cat "$TMP/docker.stdin")" "SET SESSION sql_log_bin=0; select 3"
+  assert_eq "$(cat "$TMP/docker.env")" "MYSQL_PWD=adminpw"
 }
 test_ha_compose_and_radmin() {
   _ha_env; use_stubs
@@ -94,12 +116,6 @@ test_ha_json_get() {
   echo '{"a":"x","n":3}' > "$TMP/j.json"
   assert_eq "$(ha_json_get "$TMP/j.json" a)" x
   assert_eq "$(ha_json_get "$TMP/j.json" n)" 3
-}
-test_ha_sql_fails_without_password() {
-  _ha_env; use_stubs; DB_ROOT_PASSWORD=""
-  out="$( (ha_sql "select 1") 2>&1 )" && return 1
-  assert_contains "$out" "DB_ROOT_PASSWORD"
-  [ ! -e "$TMP/calls.log" ]
 }
 test_ha_peer_sql_fails_without_password() {
   _ha_env; use_stubs; unset HA_ADMIN_PASSWORD

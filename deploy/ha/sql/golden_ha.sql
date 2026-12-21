@@ -51,7 +51,7 @@ GRANT REPLICATION SLAVE ON *.* TO 'repl_golden'@'%';
 -- Peer control user (ha_peer_sql): bridge addresses only.
 CREATE USER IF NOT EXISTS 'ha_admin'@'172.%' IDENTIFIED BY '@HA_ADMIN_PASSWORD@';
 ALTER USER 'ha_admin'@'172.%' IDENTIFIED BY '@HA_ADMIN_PASSWORD@';
-GRANT SLAVE MONITOR, REPLICATION SLAVE ADMIN, READ_ONLY ADMIN ON *.* TO 'ha_admin'@'172.%';
+GRANT SLAVE MONITOR, REPLICATION SLAVE ADMIN, READ_ONLY ADMIN, BINLOG ADMIN ON *.* TO 'ha_admin'@'172.%';
 GRANT SELECT, INSERT, UPDATE ON golden_ha.* TO 'ha_admin'@'172.%';
 
 -- Resync user: consistent dump of the whole instance.

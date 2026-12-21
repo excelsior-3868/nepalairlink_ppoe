@@ -59,18 +59,25 @@ ha_lock() {
   flock -n "$fd" || { exec {fd}>&-; return 1; }
 }
 
+# ha_sql <sql>: run SQL as root on the local DB container. The SQL travels on stdin and the root
+# password is read inside the container, so no secret reaches the host process list.
 ha_sql() {
-  [ -n "${DB_ROOT_PASSWORD:-}" ] || { echo "ha: DB_ROOT_PASSWORD is not set" >&2; return 1; }
-  docker exec -i "$DB_CONTAINER" mariadb -uroot -p"$DB_ROOT_PASSWORD" -N -B -e "$1"
+  printf '%s\n' "$1" | docker exec -i "$DB_CONTAINER" sh -c 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -B'
 }
 
+# Same, but nothing is binlogged (golden_ha state must never carry GTIDs of its own).
+ha_sql_nolog() { ha_sql "SET SESSION sql_log_bin=0; $1"; }
+
+# ha_peer_sql <sql>: run SQL on the peer as ha_admin (password via MYSQL_PWD, SQL on stdin).
 ha_peer_sql() {
   [ -n "${HA_ADMIN_PASSWORD:-}" ] || { echo "ha: HA_ADMIN_PASSWORD is not set" >&2; return 1; }
   local host=172.21.0.1 port=3308
   [ "$HA_SITE" = vps ] && { host=172.30.0.1; port=3307; }
-  docker exec -i "$DB_CONTAINER" mariadb -h "$host" -P "$port" -uha_admin -p"$HA_ADMIN_PASSWORD" \
-    --connect-timeout=5 -N -B -e "$1"
+  printf '%s\n' "$1" | MYSQL_PWD="$HA_ADMIN_PASSWORD" docker exec -i -e MYSQL_PWD "$DB_CONTAINER" \
+    mariadb -h "$host" -P "$port" -uha_admin --connect-timeout=5 -N -B
 }
+
+ha_peer_sql_nolog() { ha_peer_sql "SET SESSION sql_log_bin=0; $1"; }
 
 ha_compose() { docker compose --project-directory "$COMPOSE_DIR" "$@"; }
 

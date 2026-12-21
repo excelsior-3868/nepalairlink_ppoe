@@ -2,6 +2,8 @@
 # Test stub: records the call, replays canned output/exit code from $TMP.
 n="$(basename "$0")"
 echo "$0 $*" >> "$TMP/calls.log"
+# Calls that read SQL on stdin (`exec -i`): capture it and the MYSQL_PWD presence for assertions.
+case " $* " in *" -i "*) [ -t 0 ] || cat > "$TMP/docker.stdin"; echo "MYSQL_PWD=${MYSQL_PWD:-}" > "$TMP/docker.env";; esac
 [ -f "$TMP/stub.$n.out" ] && cat "$TMP/stub.$n.out"
 [ -f "$TMP/stub.$n.rc" ] && exit "$(cat "$TMP/stub.$n.rc")"
 exit 0

@@ -75,7 +75,7 @@ eq "$(q "$PRI" "select count(*) from mysql.user where user in ('repl_golden','ha
 g="$(q "$PRI" "show grants for 'repl_golden'@'%'")"
 has "$g" "REPLICATION SLAVE ON *.*" "repl_golden grant"; has "$g" "REQUIRE SSL" "repl_golden REQUIRE SSL"
 g="$(q "$PRI" "show grants for 'ha_admin'@'172.%'")"
-for p in "SLAVE MONITOR" "REPLICATION SLAVE ADMIN" "READ_ONLY ADMIN" "SELECT, INSERT, UPDATE ON \`golden_ha\`.*"; do has "$g" "$p" "ha_admin $p"; done
+for p in "SLAVE MONITOR" "REPLICATION SLAVE ADMIN" "READ_ONLY ADMIN" "BINLOG ADMIN" "SELECT, INSERT, UPDATE ON \`golden_ha\`.*"; do has "$g" "$p" "ha_admin $p"; done
 case "$g" in *"REQUIRE SSL"*) fail "ha_admin must not require SSL";; esac
 g="$(q "$PRI" "show grants for 'resync_golden'@'%'")"
 for p in SELECT "SHOW VIEW" TRIGGER EVENT "LOCK TABLES" RELOAD "BINLOG MONITOR"; do has "$g" "$p" "resync_golden $p"; done
@@ -87,6 +87,14 @@ has "$g" "UPDATE (\`reviewed_at\`, \`reviewed_by\`) ON \`golden_ha\`.\`orphans\`
 echo "== airlink cannot write on a read_only server"
 err="$(docker exec -i "$REP" mariadb -h127.0.0.1 -uairlink -p"$APP_PW" airlink_golden -e 'create table itest_t (i int)' 2>&1 || true)"
 has "$err" "ERROR 1290" "airlink write refused with 1290"
+
+echo "== ha_admin writes golden_ha on a read_only server without binlogging"
+# Same mechanics as ha_peer_sql_nolog (MYSQL_PWD via exec env, SQL on stdin), from the primary container to the replica over the bridge (ha_admin is 172.% only).
+before="$(q "$REP" 'select @@gtid_binlog_pos')"
+printf '%s\n' "SET SESSION sql_log_bin=0; INSERT INTO golden_ha.peer_requests (action) VALUES ('itest')" \
+  | MYSQL_PWD="$HA_ADMIN_PASSWORD" docker exec -i -e MYSQL_PWD "$PRI" mariadb -h "$REP" -uha_admin -N -B
+eq "$(q "$REP" "select count(*) from golden_ha.peer_requests where action='itest'")" 1 "ha_admin insert on read_only replica"
+eq "$(q "$REP" 'select @@gtid_binlog_pos')" "$before" "gtid_binlog_pos unchanged"
 
 echo "== golden_ha excluded from replication"
 eq "$(q "$REP" 'select @@replicate_do_db')" airlink_golden "replica replicate_do_db"

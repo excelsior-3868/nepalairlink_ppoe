@@ -25,13 +25,13 @@ test_ha_sql_only_repl_requires_ssl() {
   _pw_env
   out="$(bash "$APPLY" --print)"
   assert_eq "$(grep -c 'REQUIRE SSL' <<<"$out")" 1
-  grep -E 'repl_golden.*REQUIRE SSL|REQUIRE SSL' <<<"$out" | grep -q repl_golden
+  grep 'REQUIRE SSL' <<<"$out" | grep -q "'repl_golden'"
 }
 test_ha_sql_pipes_to_ha_sql() {
   _pw_env; use_stubs
   export DB_ROOT_PASSWORD=r DB_CONTAINER=c
   bash "$APPLY" >/dev/null
-  c="$(cat "$TMP/calls.log")"
-  assert_contains "$c" "exec -i c mariadb"
-  assert_contains "$c" "IDENTIFIED BY 'rp'"
+  assert_contains "$(cat "$TMP/calls.log")" "exec -i c sh -c"
+  assert_not_contains "$(cat "$TMP/calls.log")" "'rp'"
+  assert_contains "$(cat "$TMP/docker.stdin")" "IDENTIFIED BY 'rp'"
 }
