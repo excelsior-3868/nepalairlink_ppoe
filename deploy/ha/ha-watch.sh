@@ -2,6 +2,7 @@
 # Takeover watcher, run every 30 s by golden-ha-watch.timer on the VPS (secondary) only.
 # Promotes only after 180 s of confirmed-down: the peer DB probe fails AND the MikroTik also sees
 # Local down. If the MikroTik is unreachable or sees Local alive, the counter resets: never promote.
+# Skipped entirely while a planned switch holds lock "switch".
 set -uo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 HA_SCRIPT=ha-watch.sh
@@ -22,6 +23,14 @@ if [ "$(ha_role_get)" != secondary ]; then
   exit 0
 fi
 ha_lock watch || exit 0
+# A planned switch (failback-to-local.sh / takeover-planned.sh) holds lock "switch" for its whole run and
+# moves the VPS marker itself: skip the whole tick (no probe, no counter change, no promote). A crashed
+# switch frees the lock, and the watcher then works as usual (promotes only on MikroTik-confirmed down).
+if ! ha_lock switch; then
+  ha_log "planned switch running: watcher tick skipped"
+  exit 0
+fi
+ha_unlock switch
 
 COUNT_FILE="$HA_DIR/watch.count"
 WARN_FILE="$HA_DIR/watch.warn.ts"

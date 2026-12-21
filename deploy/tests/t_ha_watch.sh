@@ -145,3 +145,34 @@ test_watch_non_secondary_clears_counter() {
   [ ! -e "$HA_DIR/watch.count" ]
   [ ! -e "$HA_DIR/watch.count.ts" ]
 }
+test_watch_skips_tick_while_switch_running() {
+  # A planned switch holds lock "switch": no probe, no counter change, no promote.
+  _watch_env secondary
+  _seed 150 $((HA_NOW - 30))
+  exec 8>"$HA_DIR/switch.lock"; flock -n 8
+  _tick fail down
+  exec 8>&-
+  assert_eq "$(_promotes)" ""
+  assert_eq "$(_count)" 150
+  assert_eq "$(cat "$HA_DIR/watch.count.ts")" $((HA_NOW - 30))
+  [ ! -e "$TMP/calls.log" ] || { echo "    probed during a switch"; cat "$TMP/calls.log"; return 1; }
+  [ ! -e "$TMP/curl.args" ] || { echo "    asked the MikroTik during a switch"; return 1; }
+  # The lock is free once the switch ends: the very next tick behaves as before, and the watcher
+  # does not keep the switch lock itself.
+  _tick fail down
+  assert_eq "$(_promotes)" "--reason auto"
+  flock -n "$HA_DIR/switch.lock" true || { echo "    watcher left the switch lock held"; return 1; }
+}
+test_watch_switch_lock_free_keeps_normal_behaviour() {
+  # Crashed switch (intent file left, lock free): the watcher promotes only on MikroTik-confirmed down.
+  _watch_env secondary
+  echo "failback-to-local.sh 4 2026-12-22T10:00:00Z" > "$HA_DIR/switch-intent"
+  : > "$HA_DIR/switch.lock"
+  _seed 150 $((HA_NOW - 30))
+  _tick fail up
+  assert_eq "$(_promotes)" ""
+  assert_eq "$(_count)" 0
+  _seed 150 $((HA_NOW - 30))
+  _tick fail down
+  assert_eq "$(_promotes)" "--reason auto"
+}
