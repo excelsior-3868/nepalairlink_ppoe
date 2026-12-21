@@ -89,10 +89,38 @@ async exactly when the link is unhealthy. It remains a configuration switch if a
 
 ## Design
 
-### 0. Network path between the servers
+### 0. Network: public address, staff addresses and the link between the servers
 
-The Local server is private behind the Golden site router and has no internet. The site network will
-allow the **Local server outbound to the VPS (`169.58.174.21`)**, at least TCP 22.
+**Public IP for the Local server.** The Local server gets a public IP so staff reach it directly and
+it gains internet access. Two ways (open decision 1):
+- *Preferred:* 1:1 NAT on the Golden MikroTik of a spare address in its `182.93.80.176/29` block to
+  `172.16.17.17`, inbound limited to TCP 443 (and 80 for redirects). No cabling or server routing
+  changes; the router firewall stays the one front door.
+- *Alternative:* the second port `eno2` with its own public IP from the ISP. Then the default route
+  moves to `eno2` while the LAN, customer and OLT networks stay routed via `eno1` (172.16.17.1), so
+  RADIUS replies keep leaving towards the MikroTik; the host firewall becomes the only protection.
+
+Either way: Cloudflare record **proxied**, 443 accepted only from Cloudflare's address ranges, SSH
+only from admin IPs, MariaDB and RADIUS never exposed publicly, a Cloudflare Origin Certificate on the
+Local server (up to 15 years, no renewal job). With internet the Local server can verify reCAPTCHA
+again and could upload its own backups.
+
+**Two fixed staff addresses, no DNS changes on takeover:**
+
+| Address | Points to | Used when |
+|---|---|---|
+| `https://golden.nepalairlink.com` | Local server public IP (proxied) | normal running |
+| `https://golden-vps.nepalairlink.com` | VPS (proxied) | after a takeover |
+
+- While the VPS is standby its app is stopped, so `golden-vps` serves a static status page from the
+  agent's `ha-state.json` via VPS nginx: "This is the standby server. Golden is running on the Local
+  server: https://golden.nepalairlink.com", with replication lag and last sync. After a takeover the
+  same address serves the full app (nginx switches on the role).
+- The takeover alert names the address to use; the HA page shows both, active one marked.
+- When the Local server is down, `golden.nepalairlink.com` shows Cloudflare's unreachable page; staff
+  switch to `golden-vps`. Accepted in exchange for no DNS automation.
+
+**Link between the servers.** With internet on the Local server, it opens the link to the VPS itself:
 
 - The Local server keeps one persistent SSH connection to the VPS (`autossh` systemd unit, restarts on
   drop) as VPS user `golden-link`: key-only, no shell, `restrict`, `permitlisten` limited to the
@@ -100,8 +128,6 @@ allow the **Local server outbound to the VPS (`169.58.174.21`)**, at least TCP 2
 - Reverse forwards, bound to the VPS loopback only:
   - `127.0.0.1:3307` → Local MariaDB `3306` (replication; the secondary's accounting replay)
   - `127.0.0.1:2223` → Local sshd `22` (deploys: `ship-images.sh` targets this instead of the VPN)
-  - `127.0.0.1:8093` → Local web `80` (staff address `https://golden.nepalairlink.com`: VPS nginx
-    proxies here, with the VPS's own app `127.0.0.1:8092` as `backup`, so it follows a takeover)
 - Replication also uses TLS and its own user inside the tunnel.
 - The `goldenhub` OpenVPN stays configured on the VPS as a fallback admin path only.
 - If the tunnel is down: replication pauses and catches up; buffered accounting waits; RADIUS is
@@ -216,8 +242,9 @@ accounting straight to the now-writable local database. Switching modes = pointi
    2. Switch the `golden` site to direct mode.
    3. Start Golden app, web, queue, scheduler, NMS (with `olt.ovpn`) on the VPS; enable host crons.
    4. On the MikroTik: move the VPS entry to the top of `/radius`; set the static DNS entry
-      `golden-disabled…` to `169.58.174.21`. The staff address follows by itself (nginx backup).
-   5. Alert: "Golden is now running on the VPS".
+      `golden-disabled…` to `169.58.174.21`. Staff addresses don't change: `golden-vps` now serves the
+      full app instead of the standby page.
+   5. Alert: "Golden is now running on the VPS: use https://golden-vps.nepalairlink.com".
 5. **Fencing the Local server.** Its stack is started by `golden-role-guard.service` instead of plain
    `restart: unless-stopped` for app/web/queue/scheduler/NMS/FreeRADIUS. On boot (and every minute)
    the guard reads `/radius` order from the MikroTik on the LAN:
@@ -345,8 +372,10 @@ High Availability
 Customers stay online throughout (logins keep working from the VPS while data moves). Staff freeze
 about 60–90 min in the 01:00–04:00 NPT window. Until the go/no-go point the VPS database is untouched.
 
-**Phase 1 – prepare (week before, no customer impact):** outbound Local → VPS and the site's public
-IP; tunnel with forwards 3307/2223/8093, stable 24 h; VPS RAM ~16 GB + disk; restricted MikroTik
+**Phase 1 – prepare (week before, no customer impact):** public IP for the Local server (NAT or
+`eno2`, open decision 1) with the firewall limits of section 0, Cloudflare Origin Certificate,
+Cloudflare record `golden-vps.nepalairlink.com` → VPS with its nginx block and standby page;
+outbound Local → VPS; tunnel with forwards 3307/2223, stable 24 h; VPS RAM ~16 GB + disk; restricted MikroTik
 user and a full router export; Docker on `/data` on the Local server; HA pieces built and deployed
 switched off (role guard, agent, watcher, replication config, HA page, expired page in the web
 container); shared FreeRADIUS rebuilt with both Golden site variants, VPS left in direct mode (test
@@ -370,7 +399,7 @@ through the tunnel URL, then wipe the copy.
 | T+42 | Enable buffer replay into the Local DB | buffer empty; open sessions match |
 | T+45 | MikroTik: Local RADIUS #1, VPS #2 (1.5 s); router LAN address in Local RADIUS; DNS `golden-disabled…` → 172.16.17.17; walled garden allows both | test login answered by Local; expired page loads |
 | T+50 | Start jobs on Local (queue, scheduler, NMS, CPE/optical) | scheduler ticks; OLTs up |
-| T+55 | VPS nginx `golden.nepalairlink.com` → 127.0.0.1:8093, backup 8092 | staff UI over https from outside |
+| T+55 | Cloudflare: `golden.nepalairlink.com` → Local public IP (proxied); `golden-vps` already → VPS | staff UI over https from outside, served by Local |
 | T+60 | VPS DB becomes the replica (fresh Local dump, start replication, `read_only=ON`); stop Golden UI/web on VPS | lag 0 |
 | T+80 | Enable role guard (Local) and takeover watcher (VPS); end freeze | HA page: Local primary, VPS standby |
 
@@ -404,10 +433,10 @@ disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool 
 - Path between servers: Local outbound to the VPS, reverse SSH tunnel; VPN as fallback only.
 - MikroTik `/radius`: Local primary, VPS secondary, 1.5 s timeout.
 - Expired-customer page served by whichever server is primary.
-- Staff keep `https://golden.nepalairlink.com`: VPS nginx forwards through the tunnel to the Local
-  server, with the VPS app as backup.
 - All Local-server state on `/data`.
-- reCAPTCHA off on the Local server until it has internet.
+- Two fixed staff addresses: `golden.nepalairlink.com` → Local server, `golden-vps.nepalairlink.com`
+  → VPS (standby page until a takeover); no DNS changes on takeover.
+- reCAPTCHA off on the Local server until it has internet; re-enable once its public IP is live.
 - Rebuilding the shared `airlink-prod-freeradius` on the VPS (built from `/home/airlink_mera`) to add
   the Golden buffered/direct site variants is **approved**, accepting a ~10–30 s RADIUS interruption
   for Mera, Annapurna and Golden. Window: low traffic, 01:00–04:00 NPT (builder's call within that);
@@ -417,7 +446,9 @@ disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool 
 
 ## Open decisions (owner: user)
 
-None. (Shared FreeRADIUS rebuild approved 2026-12-21, see Decided.)
+1. How the Local server gets its public IP: 1:1 NAT of a spare `182.93.80.176/29` address on the
+   Golden MikroTik (preferred), or `eno2` with a separate ISP address. Needs: whether a spare address
+   exists in that block.
 
 ## Left to the builder
 
