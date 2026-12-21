@@ -1,6 +1,6 @@
 [Unit]
 Description=Golden HA SSH link to the VPS (reverse + local forwards)
-After=network-online.target
+After=network-online.target docker.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 

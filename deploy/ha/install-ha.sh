@@ -47,6 +47,18 @@ render_authorized_keys() {
     [ -n "$ip" ] || die "--egress-ip is required for --site vps"
     [ -n "$key" ] || die "--pubkey-file is required for --site vps"
   fi
+  if [ -n "$EGRESS_IP" ]; then
+    python3 -I -c 'import sys,ipaddress,re
+v=sys.argv[1]
+if not re.fullmatch(r"[0-9./]+",v): sys.exit(1)
+ipaddress.IPv4Network(v,strict=False)
+if "/" not in v and not isinstance(ipaddress.ip_address(v),ipaddress.IPv4Address): sys.exit(1)' "$EGRESS_IP" 2>/dev/null \
+      || die "--egress-ip must be an IPv4 address or IPv4/CIDR: '$EGRESS_IP'"
+  fi
+  if [ -n "$PUBKEY_FILE" ]; then
+    [[ "$key" =~ ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))\ [A-Za-z0-9+/=]+(\ [^\"]*)?$ ]] \
+      || die "--pubkey-file must hold a plain public key (no options) on its first line"
+  fi
   [ -n "$ip" ] || ip='@SITE_EGRESS_IP@'
   [ -n "$key" ] || key='@GOLDEN_LINK_PUBKEY@'
   # Pure bash substitution: the key is never interpreted by sed/awk.
@@ -81,9 +93,27 @@ install_link_vps() {
   if [ "$DRY_RUN" = 1 ]; then echo "+ authorized_keys line: $ak"; fi
   printf '%s\n' "$ak" | write_file /home/golden-link/.ssh/authorized_keys 600
   run chown golden-link:golden-link /home/golden-link/.ssh/authorized_keys
-  run install -m 644 "$HA_HERE/vps/sshd-golden-link.conf" /etc/ssh/sshd_config.d/golden-link.conf
-  run sshd -t
+  local snip=/etc/ssh/sshd_config.d/golden-link.conf
+  if [ "$DRY_RUN" = 1 ]; then echo "+ [ -e $snip ] && cp -p $snip $snip.bak"
+  elif [ -e "$snip" ]; then cp -p "$snip" "$snip.bak"; fi
+  run install -m 644 "$HA_HERE/vps/sshd-golden-link.conf" "$snip"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ sshd -t || { restore previous $snip (or remove it); die; }"
+  else
+    if ! sshd -t; then
+      if [ -e "$snip.bak" ]; then mv -f "$snip.bak" "$snip"; else rm -f "$snip"; fi
+      die "sshd -t failed: golden-link.conf rolled back"
+    fi
+    rm -f "$snip.bak"
+  fi
   run systemctl reload ssh
+  local ipbase="${EGRESS_IP%%/*}"; ipbase="${ipbase:-@SITE_EGRESS_IP@}"
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ sshd -T -C user=golden-link,host=x,addr=$ipbase | grep -qi 'permitlisten 172.30.0.1:3307'"
+  else
+    sshd -T -C "user=golden-link,host=x,addr=$ipbase" | grep -qi 'permitlisten 172.30.0.1:3307' \
+      || die "sshd_config does not Include sshd_config.d"
+  fi
   run ufw allow from 172.30.0.0/16 to 172.30.0.1 port 3307 proto tcp
 }
 

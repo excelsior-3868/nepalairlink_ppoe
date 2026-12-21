@@ -83,3 +83,26 @@ test_install_ha_rejects_bad_site() {
   assert_fails bash "$INSTALL_HA" --site nowhere --dry-run
   assert_fails bash "$INSTALL_HA" --dry-run
 }
+test_install_link_vps_restores_on_sshd_t_failure() {
+  out="$(bash "$INSTALL_HA" --site vps --dry-run 2>&1)"
+  assert_contains "$out" "sshd -t || { restore previous"
+  assert_contains "$out" "cp -p /etc/ssh/sshd_config.d/golden-link.conf"
+  assert_contains "$out" "sshd -T -C user=golden-link"
+}
+test_install_link_vps_rejects_bad_egress_ip() {
+  echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  for ip in '1.2.3.4",command="x' '1.2.3.*' '1.2.3.4,5.6.7.8' '::1' 'abc'; do
+    assert_fails bash "$INSTALL_HA" --site vps --dry-run --egress-ip "$ip" --pubkey-file "$TMP/k.pub"
+  done
+  bash "$INSTALL_HA" --site vps --dry-run --egress-ip 203.0.113.0/24 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+}
+test_install_link_vps_rejects_pubkey_with_options() {
+  echo 'command="x" ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  assert_fails bash "$INSTALL_HA" --site vps --dry-run --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub"
+}
+test_sshd_snippet_hardening_and_unit_ordering() {
+  s="$HA_DIR/vps/sshd-golden-link.conf"
+  for d in 'PermitTTY no' 'X11Forwarding no' 'AllowAgentForwarding no' 'AuthenticationMethods publickey' 'KbdInteractiveAuthentication no'; do grep -qF "$d" "$s"; done
+  grep -qF 'After=network-online.target docker.service' "$HA_DIR/systemd/golden-link.service"
+  grep -qF 'Wants=network-online.target' "$HA_DIR/systemd/golden-link.service"
+}
