@@ -214,19 +214,27 @@ test_resync_failure_alert_deduped() {
   rm -f "$TMP/docker.count"; _resync_run || true
   assert_eq "$(grep -c 'crit resync: ' "$HA_DIR/ha-alerts.log")" 1
 }
-test_resync_rerun_after_saved_orphans_skips_extraction() {
+test_resync_rerun_after_seed_failure_only_reseeds() {
   _resync_env fenced; _resync_positions 0-10-120 0-10-123; _resync_orphans_ok
   echo 1 > "$TMP/seed.rc"
   _resync_run || true                      # orphans saved, seed failed: role resyncing
   assert_eq "$(cat "$HA_DIR/role")" resyncing
-  rm -f "$TMP/seed.rc" "$TMP/docker.count" "$TMP"/stub.docker.out.[345] "$TMP/order.log" "$TMP/docker.stdin.all"
-  echo 1 > "$TMP/stub.docker.out.3"        # 3 = VPS: saved row present with the same sha
+  rm -f "$TMP/seed.rc" "$TMP/docker.count" "$TMP/order.log" "$TMP/docker.stdin.all"
   _resync_run
-  assert_not_contains "$(_rlog)" "mariadb-binlog"
-  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "INTO golden_ha.orphans"
-  assert_contains "$(cat "$TMP/docker.stdin.all")" "SELECT COUNT(*) FROM golden_ha.orphans"
+  assert_eq "$(_rlog)" "fake-seed --from-peer role=resyncing"   # no docker call at all: straight to the seed
   assert_eq "$(grep -c 'orphaned writes saved' "$HA_DIR/ha-alerts.log")" 1
   assert_eq "$(ls "$TMP"/backups/orphaned-*.sql | wc -l)" 1
+  assert_eq "$(cat "$HA_DIR/role")" standby
+}
+test_resync_from_resyncing_skips_orphans_even_if_local_ahead() {
+  # After repl-seed's RESET MASTER / replicated VPS events the local position means nothing.
+  _resync_env resyncing; _resync_positions 0-10-120 0-10-200; _resync_orphans_ok
+  _resync_run
+  assert_not_contains "$(_rlog)" "mariadb-binlog"
+  assert_not_contains "$(cat "$TMP/docker.stdin.all" 2>/dev/null)" "golden_ha.orphans"
+  assert_contains "$(_rlog)" "fake-seed --from-peer role=resyncing"
+  [ ! -e "$TMP/backups" ] || [ -z "$(ls -A "$TMP/backups")" ]
+  assert_eq "$(_ralerts)" ""
   assert_eq "$(cat "$HA_DIR/role")" standby
 }
 test_resync_lock_held_exits_zero() {

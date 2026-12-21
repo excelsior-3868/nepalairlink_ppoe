@@ -274,7 +274,7 @@ test_guard_resync_already_active_no_launch() {
   assert_eq "$(_launches)" ""
 }
 test_guard_other_markers_with_vps_first_no_resync() {
-  for r in standby secondary resyncing; do
+  for r in standby secondary; do              # resyncing relaunches: see test_guard_resyncing_*
     rm -rf "$TMP/ha" "$TMP/launch.log" "$TMP/docker.count"
     _guard_env local "$r" vps
     _guard_run
@@ -295,4 +295,58 @@ test_guard_dry_run_does_not_launch_resync() {
   _guard_run --dry-run
   assert_eq "$(_launches)" ""
   assert_contains "$(cat "$TMP/guard.out")" "DRY: launch resync"
+}
+
+# --- resync relaunch from resyncing (fix round 1). Local docker calls with marker resyncing and the
+#     VPS first: 1 read_only=ON, 2 node_state, 3 peer probe. No service action.
+test_guard_resyncing_vps_first_relaunches_resync() {
+  _guard_env local resyncing vps
+  _guard_run
+  assert_contains "$(_launches)" "systemd-run --no-block --collect --unit=golden-ha-resync"
+  assert_contains "$(cat "$TMP/order.log")" "systemctl is-active --quiet golden-ha-resync"
+  assert_not_contains "$(_calls)" "up -d"
+  assert_not_contains "$(_calls)" " stop "
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+  assert_eq "$(cat "$HA_DIR/role")" resyncing
+  assert_eq "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" ""
+}
+test_guard_resyncing_unit_active_no_launch() {
+  _guard_env local resyncing vps
+  touch "$TMP/resync.active"
+  _guard_run
+  assert_eq "$(_launches)" ""
+  assert_eq "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" ""
+}
+test_guard_resyncing_peer_down_alerts_once() {
+  _guard_env local resyncing vps
+  echo 1 > "$TMP/stub.docker.rc.3"
+  _guard_run; rm -f "$TMP/docker.count"; _guard_run
+  assert_eq "$(_launches)" ""
+  assert_eq "$(grep -c 'crit Local stuck in resyncing: VPS database not reachable' "$HA_DIR/ha-alerts.log")" 1
+  assert_eq "$(cat "$HA_DIR/role")" resyncing
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+}
+test_guard_resyncing_launch_failure_alerts_stuck() {
+  _guard_env local resyncing vps
+  echo 1 > "$TMP/launch.rc"
+  _guard_run; rm -f "$TMP/docker.count"; _guard_run
+  assert_eq "$(grep -c 'crit Local stuck in resyncing: resync launch failed' "$HA_DIR/ha-alerts.log")" 1
+}
+test_guard_resyncing_local_first_or_mikrotik_down_no_launch() {
+  for mt in local down; do
+    rm -rf "$TMP/ha" "$TMP/launch.log" "$TMP/order.log" "$TMP/docker.count" "$TMP/stub.curl.rc" "$TMP/stub.curl.out"
+    _guard_env local resyncing "$mt" primary
+    _guard_run
+    assert_eq "$(_launches)" ""
+    assert_not_contains "$(cat "$TMP/order.log")" "-uha_admin"
+    assert_not_contains "$(_calls)" "up -d"
+    assert_eq "$(cat "$HA_DIR/role")" resyncing
+    assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+  done
+}
+test_guard_unknown_marker_never_resyncs() {
+  _guard_env local "" vps
+  _guard_run
+  assert_eq "$(_launches)" ""
+  assert_not_contains "$(cat "$TMP/order.log" 2>/dev/null)" "-uha_admin"
 }
