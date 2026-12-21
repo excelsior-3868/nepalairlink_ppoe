@@ -2,7 +2,8 @@
 """
 Airlink Golden - Synchronize ONT Optical Power (Rx / Tx / OLT Rx RSSI)
 Connects to Huawei OLTs, runs 'display ont optical-info <port> all',
-and updates ont_inventory.rx_power_dbm in airlink_golden MySQL.
+and updates the ONT's readings in ont_inventory (Rx, Tx, OLT Rx, temperature, voltage, bias)
+plus one ont_optical_samples row per reading for the NMS signal chart.
 """
 
 import os
@@ -77,17 +78,23 @@ def decrypt_password(enc_b64):
     ciphertext = raw[12:]
     return aesgcm.decrypt(nonce, ciphertext, None).decode()
 
-def exec_cmd(tn, cmd_str, timeout=15):
+# The CLI prompt at the very end of the output: "Name>", "Name#", "Name(config)#", "Name(config-if-gpon-0/1)#".
+# A bare [>#] also matches text inside the output ("<T-CONT 0>"), which ended commands early and let one PON port's
+# rows be read as the next port's.
+PROMPT_RE = re.compile(rb"[\r\n][A-Za-z0-9_.\-]+(?:\([^)\r\n]*\))?[>#][ \t]*$")
+
+
+def exec_cmd(tn, cmd_str, timeout=30):
+    tn.read_very_eager()  # drop anything still arriving from an earlier command
     tn.write(cmd_str.encode("ascii") + b"\r\n")
     out = b""
     start = time.time()
-    prompt_re = re.compile(rb"[>#]")
     while time.time() - start < timeout:
         idx, _, chunk = tn.expect([
             re.compile(b"---- More \\( Press .Q. to break \\) ----"),
             re.compile(b"\\{ <cr>.*\\}:"),
             re.compile(b"Are you sure.*\\(y/n\\)"),
-            prompt_re
+            PROMPT_RE,
         ], timeout=4)
         out += chunk
         if idx == 0:
@@ -100,6 +107,23 @@ def exec_cmd(tn, cmd_str, timeout=15):
             break
     return out.decode("ascii", errors="replace")
 
+
+def output_is_for(out, cmd_str):
+    """True when the output echoes cmd_str (spacing ignored): a table is only stored against the command that printed it."""
+    squash = lambda t: re.sub(r"\s+", "", t)
+    return squash(cmd_str) in squash(out)
+
+
+OPTICAL_FIELDS = ("rx", "tx", "olt_rx", "temp", "volt", "bias")
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_optical_table(output):
     """
     Parses table output of:
@@ -107,29 +131,26 @@ def parse_optical_table(output):
     ID   (dBm)       (dBm)       power(dBm)  (C)          (V)         (mA)
     -------------------------------------------------------------------------
       0  -20.08      2.30        -24.09      45           3.280       14
+
+    Returns {ont_id: {"rx", "tx", "olt_rx", "temp", "volt", "bias"}}; a "-" or missing column is None.
     """
     results = {}
-    lines = output.splitlines()
     table_started = False
-    for line in lines:
+    for line in output.splitlines():
         line = line.strip()
         if "ONT" in line and "Rx power" in line:
             table_started = True
             continue
-        if table_started and ("----" in line or not line):
+        if not table_started or not line or "----" in line:
             continue
-        # Row match: ONT_ID  Rx_power  Tx_power  OLT_Rx ...
-        # Note: Some offline ONTs show '-' for powers
-        m = re.match(r"^(\d+)\s+([-\d\.]+|-)\s+([-\d\.]+|-)\s+([-\d\.]+|-)", line)
-        if m:
-            ont_id = int(m.group(1))
-            rx_raw = m.group(2)
-            try:
-                rx_power = float(rx_raw)
-            except ValueError:
-                rx_power = None
-            results[ont_id] = rx_power
+        cols = line.split()
+        if not cols[0].isdigit() or len(cols) < 2:
+            continue
+        vals = [_num(c) for c in cols[1:1 + len(OPTICAL_FIELDS)]]
+        vals += [None] * (len(OPTICAL_FIELDS) - len(vals))
+        results[int(cols[0])] = dict(zip(OPTICAL_FIELDS, vals))
     return results
+
 
 def sync_olt(olt, conn, specific_port=None):
     host = olt["ip"]
@@ -184,22 +205,38 @@ def sync_olt(olt, conn, specific_port=None):
                 current_gpon = gpon_interface
 
             # Run bulk optical info for this PON port
-            out = exec_cmd(tn, f"display ont optical-info {p} all", timeout=12)
+            cmd = f"display ont optical-info {p} all"
+            out = exec_cmd(tn, cmd, timeout=40)
+            if not output_is_for(out, cmd):
+                print(f"  [!] Port {f}/{s}/{p}: output does not echo '{cmd}', skipped (session out of step)")
+                continue
             optical_map = parse_optical_table(out)
             if not optical_map:
                 continue
 
             with conn.cursor() as cur:
-                for ont_id, rx_pwr in optical_map.items():
-                    if rx_pwr is not None:
-                        cur.execute("""
-                            UPDATE ont_inventory
-                            SET rx_power_dbm = %s, last_seen_at = NOW()
-                            WHERE olt_id = %s AND frame = %s AND slot = %s AND pon_port = %s AND ont_id = %s
-                        """, (rx_pwr, olt_id, f, s, p, ont_id))
-                        total_updated += 1
+                for ont_id, o in optical_map.items():
+                    if o["rx"] is None:
+                        continue  # offline ONT: keep its last known figures
+                    where = (olt_id, f, s, p, ont_id)
+                    cur.execute("""
+                        UPDATE ont_inventory
+                        SET rx_power_dbm = %s, tx_power_dbm = %s, olt_rx_power_dbm = %s,
+                            temperature_c = %s, voltage_v = %s, bias_ma = %s,
+                            optical_at = NOW(), last_seen_at = NOW()
+                        WHERE olt_id = %s AND frame = %s AND slot = %s AND pon_port = %s AND ont_id = %s
+                    """, (o["rx"], o["tx"], o["olt_rx"], o["temp"], o["volt"], o["bias"]) + where)
+                    # history for the ONT page's signal chart (the NMS prunes rows older than 30 days)
+                    cur.execute("""
+                        INSERT INTO ont_optical_samples (ont_inventory_id, sampled_at, rx_dbm, olt_rx_dbm, tx_dbm, temperature_c, voltage_v)
+                        SELECT id, NOW(), %s, %s, %s, %s, %s FROM ont_inventory
+                        WHERE olt_id = %s AND frame = %s AND slot = %s AND pon_port = %s AND ont_id = %s
+                        ON DUPLICATE KEY UPDATE rx_dbm = VALUES(rx_dbm), olt_rx_dbm = VALUES(olt_rx_dbm), tx_dbm = VALUES(tx_dbm),
+                          temperature_c = VALUES(temperature_c), voltage_v = VALUES(voltage_v)
+                    """, (o["rx"], o["olt_rx"], o["tx"], o["temp"], o["volt"]) + where)
+                    total_updated += 1
 
-            print(f"  [+] Port {f}/{s}/{p}: parsed {len(optical_map)} ONTs ({sum(1 for v in optical_map.values() if v is not None)} with optical readings)")
+            print(f"  [+] Port {f}/{s}/{p}: parsed {len(optical_map)} ONTs ({sum(1 for v in optical_map.values() if v['rx'] is not None)} with optical readings)")
 
         if current_gpon is not None:
             exec_cmd(tn, "quit")

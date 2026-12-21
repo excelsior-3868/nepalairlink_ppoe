@@ -10,6 +10,7 @@ import { GlassCard, PageTitle, Spinner, EmptyState, StatCard, Pagination, Custom
 import { LiveUsageGraphModal } from '../components/LiveUsageGraphModal'
 import SubscriberDetailModal from '../components/SubscriberDetailModal'
 import { SessionStatusBadge } from '../components/SessionStatusBadge'
+import { signalTone } from '../components/nms/OntHealthPanel'
 
 interface OnlineSession {
   radacctid: number
@@ -535,41 +536,29 @@ export default function OnlineUsers() {
                             {s.cpe_serial_number || s.onu_serial_number}
                           </span>
                           {s.connection_type === 'pppoe' ? (
-                            s.ont_rx_power != null ? (
-                              <div
-                                className="flex items-center gap-1.5"
-                                title={`ONT Optical Signal (Rx): ${s.ont_rx_power.toFixed(2)} dBm${
-                                  s.ont_optical_updated_at ? ` • Updated: ${datet(s.ont_optical_updated_at)}` : ''
-                                }${
-                                  s.ont_rx_power >= -24.0
-                                    ? ' (Optimal Signal Quality)'
-                                    : s.ont_rx_power >= -27.0
-                                    ? ' (Acceptable / Fair Signal)'
-                                    : ' (High Optical Loss / Critical)'
-                                }`}
-                              >
-                                <span
-                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border transition-colors shadow-2xs ${
-                                    s.ont_rx_power >= -24.0
-                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                      : s.ont_rx_power >= -27.0
-                                      ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-                                      : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                            s.ont_rx_power != null ? (() => {
+                              const [tone, label] = signalTone(s.ont_rx_power)
+                              const pill = {
+                                good: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+                                warn: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+                                bad: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800',
+                                none: 'bg-slate-50 text-slate-600 border-slate-200',
+                              }[tone]
+                              const dot = { good: 'bg-emerald-600', warn: 'bg-amber-500', bad: 'bg-rose-500 animate-ping', none: 'bg-slate-400' }[tone]
+                              return (
+                                <div
+                                  className="flex items-center gap-1.5"
+                                  title={`ONT Optical Signal (Rx): ${s.ont_rx_power.toFixed(2)} dBm (${label})${
+                                    s.ont_optical_updated_at ? ` • Updated: ${datet(s.ont_optical_updated_at)}` : ''
                                   }`}
                                 >
-                                  <span
-                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                      s.ont_rx_power >= -24.0
-                                        ? 'bg-emerald-500'
-                                        : s.ont_rx_power >= -27.0
-                                        ? 'bg-amber-500'
-                                        : 'bg-rose-500 animate-ping'
-                                    }`}
-                                  />
-                                  <span>{s.ont_rx_power.toFixed(2)} dBm</span>
-                                </span>
-                              </div>
-                            ) : (
+                                  <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border transition-colors shadow-2xs ${pill}`}>
+                                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dot}`} />
+                                    <span>{s.ont_rx_power.toFixed(2)} dBm</span>
+                                  </span>
+                                </div>
+                              )
+                            })() : (
                               <span
                                 className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono text-slate-400 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700"
                                 title="Signal power will appear after OLT optical synchronization"

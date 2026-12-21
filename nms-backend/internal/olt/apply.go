@@ -65,7 +65,31 @@ func (s *Service) Apply(ctx context.Context, id int64, actor string) (*Job, erro
 		return nil, err
 	}
 	s.audit(ctx, actor, "job."+status, id, summary)
+	if status == "succeeded" {
+		s.linkCustomer(ctx, j, req, actor)
+	}
 	return s.Get(ctx, id)
+}
+
+// linkCustomer saves a registered ONT's serial on the PPPoE customer named in the job. One ONT serves one customer,
+// so a link another customer still has to this serial (necessarily stale: the ONT was just registered) is cleared.
+func (s *Service) linkCustomer(ctx context.Context, j *Job, req PlanRequest, actor string) {
+	if req.Operation != "register_ont" || req.PppoeUsername == "" {
+		return
+	}
+	var onuID any // the ONT-ID the OLT gave it, when the inventory sync could read it
+	var ontID sql.NullInt64
+	if s.db.QueryRowContext(ctx, `SELECT ont_id FROM ont_inventory WHERE serial_number=? AND olt_id=?`, req.Serial, j.OLTID).Scan(&ontID) == nil && ontID.Valid {
+		onuID = fmt.Sprint(ontID.Int64)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE pppoe_customers SET onu_serial_number=NULL, onu_id=NULL WHERE onu_serial_number=? AND username<>?`, req.Serial, req.PppoeUsername); err != nil {
+		slog.Warn("link customer: clear stale link", "serial", req.Serial, "err", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE pppoe_customers SET onu_serial_number=?, onu_id=? WHERE username=?`, req.Serial, onuID, req.PppoeUsername); err != nil {
+		slog.Warn("link customer", "username", req.PppoeUsername, "serial", req.Serial, "err", err)
+		return
+	}
+	s.audit(ctx, actor, "customer.link", j.ID, fmt.Sprintf("%s serial=%s", req.PppoeUsername, req.Serial))
 }
 
 func (s *Service) setStep(ctx context.Context, jobID int64, seq int, result, output string) {

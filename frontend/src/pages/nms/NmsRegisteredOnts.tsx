@@ -390,7 +390,13 @@ export function OntList({ olt }: { olt: Olt }) {
                 <Tr key={o.id}>
                   <Td>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-xs sm:text-sm text-slate-800 dark:text-slate-100">{o.serial_number}</span>
+                      <Link
+                        to={`/nms/onts/${olt.id}/${o.id}`}
+                        title="Open signal, distance and uptime"
+                        className="font-mono font-bold text-xs sm:text-sm text-primary hover:underline cursor-pointer"
+                      >
+                        {o.serial_number}
+                      </Link>
                       <button
                         type="button"
                         onClick={() => copy(o.serial_number)}

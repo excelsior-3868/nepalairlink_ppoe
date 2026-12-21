@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ONTRow is one line of `display ont info <f> <s> <p> all`.
@@ -51,6 +52,12 @@ type ONTDetail struct {
 	SN          string // 16 hex characters, when the output carries an SN line
 	LineProfile string
 	SrvProfile  string
+
+	// Health fields of the single-ONT view; nil or empty when the OLT prints "-" or omits the line.
+	DistanceM     *int       // "ONT distance(m)": fibre length from the OLT
+	OnlineSeconds *int64     // "ONT online duration": time since the ONT last came up
+	LastDownCause string     // "Last down cause": dying-gasp (power), LOS (fibre), ...
+	LastDownAt    *time.Time // "Last down time", in the OLT's own clock and offset
 }
 
 var snFieldRe = regexp.MustCompile(`[0-9A-F]{16}`)
@@ -128,6 +135,18 @@ func ParseONTDetail(out string) ONTDetail {
 			if d.SrvProfile == "" {
 				d.SrvProfile = v
 			}
+		case "ont distance(m)":
+			if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+				d.DistanceM = &n
+			}
+		case "ont online duration":
+			d.OnlineSeconds = parseOnlineDuration(v)
+		case "last down cause":
+			if v != "-" {
+				d.LastDownCause = v
+			}
+		case "last down time":
+			d.LastDownAt = parseOLTTime(v)
 		}
 	}
 	return d
@@ -210,6 +229,79 @@ func ParseNextFreeIndex(out string) (int, error) {
 		return strconv.Atoi(m[1])
 	}
 	return 0, fmt.Errorf("could not parse next free service-port index")
+}
+
+var durPartRe = regexp.MustCompile(`(\d+)\s*(day|hour|minute|second)`)
+
+// parseOnlineDuration reads "2 day(s), 4 hour(s), 33 minute(s), 52 second(s)"; nil for "-" or no parts.
+func parseOnlineDuration(v string) *int64 {
+	unit := map[string]int64{"day": 86400, "hour": 3600, "minute": 60, "second": 1}
+	var total int64
+	parts := durPartRe.FindAllStringSubmatch(strings.ToLower(v), -1)
+	if len(parts) == 0 {
+		return nil
+	}
+	for _, p := range parts {
+		n, _ := strconv.ParseInt(p[1], 10, 64)
+		total += n * unit[p[2]]
+	}
+	return &total
+}
+
+// parseOLTTime reads "2026-12-18 09:45:53+05:45", optionally followed by " DST". A time without an offset is
+// rejected (nil): read as UTC it would be off by the OLT's zone, and no time is better than a wrong one.
+func parseOLTTime(v string) *time.Time {
+	v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "DST"))
+	t, err := time.Parse("2006-01-02 15:04:05-07:00", v)
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+// OpticalInfo is the ONT transceiver readout of `display ont optical-info`. A nil field was "-" or missing.
+type OpticalInfo struct {
+	RxDBm    *float64 // power the ONT receives from the OLT ("signal at customer")
+	TxDBm    *float64 // power the ONT transmits
+	OLTRxDBm *float64 // power the OLT receives from this ONT ("signal at OLT")
+	TempC    *float64
+	VoltageV *float64
+	BiasMA   *float64
+}
+
+// Empty reports whether no reading was parsed (the ONT is offline or the command failed).
+func (o OpticalInfo) Empty() bool {
+	return o.RxDBm == nil && o.TxDBm == nil && o.OLTRxDBm == nil && o.TempC == nil && o.VoltageV == nil && o.BiasMA == nil
+}
+
+var optLineRe = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z][^:\n]*?)[ \t]*:[ \t]*(-?\d+(?:\.\d+)?)`)
+
+// ParseOpticalInfo reads `display ont optical-info`. Threshold lines ("... threshold(dBm) : [-29.0,-7.0]") start
+// with "[" and never match the number pattern; the OLT Rx line may carry ", out of range[...]" after the value.
+func ParseOpticalInfo(out string) OpticalInfo {
+	var o OpticalInfo
+	for _, m := range optLineRe.FindAllStringSubmatch(out, -1) {
+		v, err := strconv.ParseFloat(m[2], 64)
+		if err != nil {
+			continue
+		}
+		val := v
+		switch strings.ToLower(strings.Join(strings.Fields(m[1]), " ")) {
+		case "rx optical power(dbm)":
+			o.RxDBm = &val
+		case "tx optical power(dbm)":
+			o.TxDBm = &val
+		case "olt rx ont optical power(dbm)":
+			o.OLTRxDBm = &val
+		case "temperature(c)":
+			o.TempC = &val
+		case "voltage(v)":
+			o.VoltageV = &val
+		case "laser bias current(ma)":
+			o.BiasMA = &val
+		}
+	}
+	return o
 }
 
 var rxRe = regexp.MustCompile(`(?i)Rx optical power\(dBm\)\s*:\s*(-?\d+(?:\.\d+)?)`)

@@ -425,6 +425,45 @@ func (s *Server) listONTs(w http.ResponseWriter, r *http.Request) {
 		ORDER BY oi.frame, oi.slot, oi.pon_port, oi.ont_id`, id)
 }
 
+// searchCustomers finds PPPoE customers for the Register ONT form by username or name. A reseller sees only their
+// own; others see the customers of the OLT's resellers and direct customers (every customer when the OLT has none).
+// Customers without a CPE yet come first.
+func (s *Server) searchCustomers(w http.ResponseWriter, r *http.Request) {
+	id, ok := idParam(w, r, "id")
+	if !ok {
+		return
+	}
+	if !s.canAccessOLT(r.Context(), r, id) {
+		fail(w, 403, "access denied to this OLT")
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) < 2 {
+		writeJSON(w, 200, []any{})
+		return
+	}
+	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+	where := `(pc.username LIKE ? OR pc.full_name LIKE ?)`
+	args := []any{like, like}
+	if u := userFrom(r); u.OriginalRole == "reseller" && u.ID > 0 {
+		where += ` AND pc.reseller_id=?`
+		args = append(args, u.ID)
+	} else {
+		where += ` AND (pc.reseller_id IS NULL OR pc.reseller_id IN (SELECT reseller_id FROM olt_resellers WHERE olt_id=?)
+			OR NOT EXISTS (SELECT 1 FROM olt_resellers WHERE olt_id=?))`
+		args = append(args, id, id)
+	}
+	s.respondRows(w, r, `
+		SELECT pc.username, pc.full_name, COALESCE(pc.onu_serial_number, '') AS onu_serial_number,
+		       COALESCE(ru.name, '') AS reseller_name,
+		       EXISTS (SELECT 1 FROM radacct ra WHERE ra.username = pc.username AND ra.acctstoptime IS NULL) AS online
+		FROM pppoe_customers pc
+		LEFT JOIN users ru ON ru.id = pc.reseller_id
+		WHERE `+where+`
+		ORDER BY (pc.onu_serial_number IS NULL OR pc.onu_serial_number = '') DESC, pc.username
+		LIMIT 20`, args...)
+}
+
 func (s *Server) autofind(w http.ResponseWriter, r *http.Request) {
 	id, ok := idParam(w, r, "id")
 	if !ok {

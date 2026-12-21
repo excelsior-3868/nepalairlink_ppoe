@@ -42,3 +42,30 @@ func TestSnapshotLeavesOtherOutputAlone(t *testing.T) {
 		t.Fatalf("changed non-log text: %q", got)
 	}
 }
+
+func TestPromptReMatchesSpacedHostname(t *testing.T) {
+	match := []string{
+		"\r\n\r\nSAKELA DIWAKAR HSGQ OLT> ",
+		"SAKELA DIWAKAR HSGQ OLT# ",
+		"SAKELA DIWAKAR HSGQ OLT(config)# ",
+		"Golden-Hub-Jalpa-HSGQ-Gpon-OLT# ",
+		"Bijule-Olt-hauwei(config-if-gpon-0/4)#\a \a ",
+		"<Huawei>",
+	}
+	for _, s := range match {
+		if !promptRe.MatchString(s) {
+			t.Errorf("expected promptRe to match %q", s)
+		}
+	}
+	noMatch := []string{
+		">>User name:",
+		"  indented line>",
+		"{ <cr>|backplane<K> }:",
+		"[2020/09/27 03:16:44+05:45]  Info: ONU 3/28>",
+	}
+	for _, s := range noMatch {
+		if promptRe.MatchString(s) {
+			t.Errorf("expected promptRe NOT to match %q", s)
+		}
+	}
+}

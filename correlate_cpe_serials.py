@@ -122,6 +122,48 @@ def find_unlinked_online_customer(cur, mac):
     row = cur.fetchone()
     return row["username"] if row else None
 
+def find_customer_for_mac(cur, mac):
+    """The PPPoE customer a MAC-table entry belongs to.
+
+    The customer with a live session on this MAC wins. pppoe_customers.mac_address can be stale (a
+    router moved to another house), and matching it first gave the ONT to the wrong customer, or made
+    a serial flip between two ONTs on every run. Without a live session, fall back to the last session
+    on the MAC, then to a saved mac_address whose owner is not online somewhere else.
+    """
+    cur.execute("""
+        SELECT pc.id, pc.username, pc.onu_serial_number, pc.onu_id
+        FROM radacct ra
+        JOIN pppoe_customers pc ON pc.username = ra.username
+        WHERE ra.callingstationid = %s AND ra.acctstoptime IS NULL
+        ORDER BY ra.radacctid DESC
+        LIMIT 1
+    """, (mac,))
+    row = cur.fetchone()
+    if row:
+        return row
+    cur.execute("""
+        SELECT pc.id, pc.username, pc.onu_serial_number, pc.onu_id
+        FROM radacct ra
+        JOIN pppoe_customers pc ON pc.username = ra.username
+        WHERE ra.callingstationid = %s
+        ORDER BY ra.radacctid DESC
+        LIMIT 1
+    """, (mac,))
+    row = cur.fetchone()
+    # A customer online on another MAC has moved on from this one (old router or ONT): leave this ONT be.
+    if row:
+        cur.execute("SELECT 1 FROM radacct WHERE username = %s AND acctstoptime IS NULL LIMIT 1", (row["username"],))
+        return None if cur.fetchone() else row
+    cur.execute("""
+        SELECT pc.id, pc.username, pc.onu_serial_number, pc.onu_id
+        FROM pppoe_customers pc
+        WHERE pc.mac_address = %s
+          AND NOT EXISTS (SELECT 1 FROM radacct ra WHERE ra.username = pc.username AND ra.acctstoptime IS NULL)
+        ORDER BY pc.id
+        LIMIT 1
+    """, (mac,))
+    return cur.fetchone()
+
 def trigger_olt_sync(conn, olt, reasons, dry_run=False):
     """Ask the NMS to sync one OLT, at most once per SYNC_COOLDOWN_MIN (counting syncs anyone started)."""
     with conn.cursor() as cur:
@@ -175,11 +217,15 @@ def get_olts(conn):
             o["password"] = decrypt_password(o.get("login_pass_enc"))
         return olts
 
+HUAWEI_PROMPT_RE = re.compile(rb"[\w\-.]+(?:\(config[^)]*\))?[>#]\s*$")
+
 def exec_olt_cmd(tn, cmd, timeout=60):
     tn.write(cmd.encode("ascii") + b"\r\n")
     out = b""
     start = time.time()
-    prompt_re = re.compile(rb"(?:Bijule|Udaypur|Halesi|Huawei|MA5683|MA5600)[\w-]*[>#]")
+    # Any Huawei prompt (`<sysname>>`, `<sysname>#`, `<sysname>(config)#`) at the end of the output so far.
+    # It used to list known sysnames, so an OLT with another name waited out every command's timeout.
+    prompt_re = HUAWEI_PROMPT_RE
     while time.time() - start < timeout:
         idx, match, chunk = tn.expect([
             re.compile(b"---- More \\( Press .Q. to break \\) ----"),
@@ -210,6 +256,11 @@ def fetch_olt_mac_table(host, user, password, timeout=60):
         exec_olt_cmd(tn, "enable")
         exec_olt_cmd(tn, "scroll 512")
         raw = exec_olt_cmd(tn, "display mac-address all", timeout=timeout)
+        if "Unknown command" in raw:
+            # Huawei answers this to a command the account's level may not run (a `User`-level login
+            # gets it for `display mac-address`), so the OLT's customers can never be linked.
+            print(f"[!] {host}: OLT refused 'display mac-address all' (% Unknown command). "
+                  f"The account '{user}' needs Operator or Admin level on this OLT.")
         try:
             tn.write(b"quit\r\n")
             tn.close()
@@ -366,20 +417,7 @@ def run_correlation(dry_run=False, only_olt=None):
                 ont_id_str = str(entry["ont_id"])
 
                 # 2. Correlate with active PPPoE session or customer MAC
-                cur.execute("""
-                    SELECT id, username, onu_serial_number, onu_id
-                    FROM pppoe_customers
-                    WHERE mac_address = %s
-                       OR username = (
-                           SELECT username
-                           FROM radacct
-                           WHERE callingstationid = %s
-                           ORDER BY radacctid DESC
-                           LIMIT 1
-                       )
-                    LIMIT 1
-                """, (mac, mac))
-                cust = cur.fetchone()
+                cust = find_customer_for_mac(cur, mac)
 
                 if cust:
                     total_matched += 1

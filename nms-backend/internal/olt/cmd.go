@@ -142,6 +142,18 @@ func DisplayONTOpticalPos(f, s, p, ont int) (Cmd, error) {
 	return read(fmt.Sprintf("display ont optical-info %d %d %d %d", f, s, p, ont)), nil
 }
 
+// DisplayONTOpticalIface reads one ONT's transceiver inside `interface gpon F/S`: `display ont optical-info <port> <ont>`.
+// MA5683T firmware only offers optical-info in that mode (config and enable answer "Unknown command").
+func DisplayONTOpticalIface(port, ont int) (Cmd, error) {
+	if err := rng("port", port, 0, 15); err != nil {
+		return Cmd{}, err
+	}
+	if err := rng("ont id", ont, 0, 127); err != nil {
+		return Cmd{}, err
+	}
+	return read(fmt.Sprintf("display ont optical-info %d %d", port, ont)), nil
+}
+
 func validFSP(f, s, p int) error {
 	if err := rng("frame", f, 0, 7); err != nil {
 		return err

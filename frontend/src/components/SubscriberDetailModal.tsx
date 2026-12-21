@@ -7,8 +7,9 @@ import { rs, num, date, datet, bsDate, formatBytes, statusPill } from '../lib/fo
 import { Modal, Pill, Spinner, ConfirmModal } from './ui'
 import { LiveUsageGraphModal } from './LiveUsageGraphModal'
 import ChangePackageModal from './ChangePackageModal'
+import { OntHealthPanel, signalTone } from './nms/OntHealthPanel'
 
-type Tab = 'info' | 'usage' | 'sessions' | 'recharges'
+type Tab = 'info' | 'ont' | 'usage' | 'sessions' | 'recharges'
 
 interface UsageDay { date: string; sessions: number; download: number; upload: number; total: number; online_seconds: number }
 interface UsageData {
@@ -172,7 +173,7 @@ export default function SubscriberDetailModal({
     <button
       type="button"
       onClick={() => setTab(key)}
-      className={`px-4 py-2 text-xs font-semibold border-b-2 transition ${
+      className={`px-4 py-2 text-xs font-semibold border-b-2 whitespace-nowrap transition ${
         tab === key ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-slate-500'
       }`}
     >
@@ -216,8 +217,9 @@ export default function SubscriberDetailModal({
           )}
 
           <div className="flex flex-wrap items-center justify-between border-b border-slate-200 dark:border-slate-800 gap-2 pb-1">
-            <div className="flex items-center">
+            <div className="flex items-center max-w-full overflow-x-auto">
               {tabBtn('info', 'Overview')}
+              {c.ont?.id && c.ont?.olt_id && tabBtn('ont', 'ONT & Signal')}
               {tabBtn('usage', 'Usage History')}
               {tabBtn('sessions', `Session History (${sessions.length})`)}
               {tabBtn('recharges', `Recharge History (${recharges.length})`)}
@@ -350,25 +352,34 @@ export default function SubscriberDetailModal({
                       : null}
                   </Field>
                   <Field label="Optical Signal">
-                    {c.ont?.rx_power_dbm != null ? (
-                      <span
-                        title={c.ont.last_seen_at ? `Updated ${datet(c.ont.last_seen_at)}` : undefined}
-                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${
-                          Number(c.ont.rx_power_dbm) >= -24
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                            : Number(c.ont.rx_power_dbm) >= -27
-                            ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-                            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
-                        }`}
-                      >
+                    {c.ont?.rx_power_dbm != null ? (() => {
+                      const [tone, label] = signalTone(Number(c.ont.rx_power_dbm))
+                      const pill = {
+                        good: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+                        warn: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
+                        bad: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800',
+                        none: 'bg-slate-50 text-slate-600 border-slate-200',
+                      }[tone]
+                      const dot = { good: 'bg-emerald-600', warn: 'bg-amber-500', bad: 'bg-rose-500', none: 'bg-slate-400' }[tone]
+                      return (
                         <span
-                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                            Number(c.ont.rx_power_dbm) >= -24 ? 'bg-emerald-500' : Number(c.ont.rx_power_dbm) >= -27 ? 'bg-amber-500' : 'bg-rose-500'
-                          }`}
-                        />
-                        {Number(c.ont.rx_power_dbm).toFixed(2)} dBm
-                      </span>
-                    ) : null}
+                          title={`${label}${c.ont.last_seen_at ? ` · updated ${datet(c.ont.last_seen_at)}` : ''}`}
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full font-mono text-[11px] font-bold border ${pill}`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dot}`} />
+                          {Number(c.ont.rx_power_dbm).toFixed(2)} dBm
+                        </span>
+                      )
+                    })() : null}
+                    {c.ont?.id && c.ont?.olt_id && (
+                      <button
+                        type="button"
+                        onClick={() => setTab('ont')}
+                        className="ml-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                      >
+                        Signal history
+                      </button>
+                    )}
                   </Field>
                   <Field label="Online Since">{live?.acctstarttime ? datet(live.acctstarttime) : null}</Field>
                   <Field label="Last Seen">{lifetime?.last_seen ? datet(lifetime.last_seen) : null}</Field>
@@ -381,6 +392,10 @@ export default function SubscriberDetailModal({
                 </Section>
               </div>
             </div>
+          )}
+
+          {tab === 'ont' && c.ont?.id && c.ont?.olt_id && (
+            <OntHealthPanel oltId={c.ont.olt_id} ontId={c.ont.id} embedded />
           )}
 
           {tab === 'usage' && (

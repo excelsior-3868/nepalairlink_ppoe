@@ -1028,3 +1028,110 @@ func TestChangeVLANUntaggedKeepsGemAndRemovesOldFirst(t *testing.T) {
 		t.Fatalf("expected only the new service-port, got %v", f.sps)
 	}
 }
+
+// customers gives the test a minimal pppoe_customers table (in production it belongs to the billing app) holding
+// the given usernames, each with an optional reseller and ONU serial.
+func customers(t *testing.T, svc *Service, ctx context.Context, rows ...[3]any) {
+	t.Helper()
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS pppoe_customers (id BIGINT AUTO_INCREMENT PRIMARY KEY, username VARCHAR(64) NOT NULL UNIQUE,
+			full_name VARCHAR(255) NOT NULL DEFAULT '', reseller_id BIGINT NULL, onu_serial_number VARCHAR(64) NULL, onu_id VARCHAR(32) NULL)`,
+		`DELETE FROM pppoe_customers`,
+	} {
+		if _, err := svc.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range rows {
+		if _, err := svc.db.ExecContext(ctx, `INSERT INTO pppoe_customers(username, reseller_id, onu_serial_number) VALUES(?,?,?)`, r[0], r[1], r[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func customerONU(t *testing.T, svc *Service, ctx context.Context, username string) (serial, onuID sql.NullString) {
+	t.Helper()
+	if err := svc.db.QueryRowContext(ctx, `SELECT onu_serial_number, onu_id FROM pppoe_customers WHERE username=?`, username).Scan(&serial, &onuID); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+// Register ONT with a customer: the serial (and the ONT-ID the OLT gave) is saved on that customer when the job
+// succeeds, and another customer's stale link to the same serial is cleared.
+func TestRegisterONTLinksCustomer(t *testing.T) {
+	svc, f, dev, _, ctx := setup(t)
+	customers(t, svc, ctx, [3]any{"cust_new", nil, nil}, [3]any{"cust_old", nil, sn1})
+	req := PlanRequest{OLTID: dev, Operation: "register_ont", Serial: sn1, Frame: 0, Slot: 4, Port: 7,
+		ServiceVLAN: 100, Gem: 1, LineProfileID: 40, SrvProfileID: 40, PppoeUsername: " cust_new "}
+
+	job, err := svc.Plan(ctx, req, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(job.Params), `"pppoe_username":"cust_new"`) {
+		t.Fatalf("the job must record the customer: %s", job.Params)
+	}
+	if sn, _ := customerONU(t, svc, ctx, "cust_new"); sn.Valid {
+		t.Fatal("planning must not link the customer")
+	}
+	done, err := svc.Apply(ctx, job.ID, "alice")
+	if err != nil || done.Status != "succeeded" {
+		t.Fatalf("apply: %v %+v", err, done)
+	}
+	sn, onu := customerONU(t, svc, ctx, "cust_new")
+	if sn.String != sn1 || onu.String != fmt.Sprint(f.onts[sn1]) {
+		t.Fatalf("customer not linked: serial=%v onu_id=%v (ONT-ID %d)", sn, onu, f.onts[sn1])
+	}
+	if old, _ := customerONU(t, svc, ctx, "cust_old"); old.Valid {
+		t.Fatalf("the stale link on another customer must be cleared, got %v", old)
+	}
+}
+
+// A failed job links nobody.
+func TestRegisterONTFailureDoesNotLinkCustomer(t *testing.T) {
+	svc, f, dev, _, ctx := setup(t)
+	customers(t, svc, ctx, [3]any{"cust_new", nil, nil})
+	f.failSPAdd = true
+	job, err := svc.Plan(ctx, PlanRequest{OLTID: dev, Operation: "register_ont", Serial: sn1, Frame: 0, Slot: 4, Port: 7,
+		ServiceVLAN: 100, Gem: 1, LineProfileID: 40, SrvProfileID: 40, PppoeUsername: "cust_new"}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, _ := svc.Apply(ctx, job.ID, "alice"); done == nil || done.Status == "succeeded" {
+		t.Fatalf("apply should fail: %+v", done)
+	}
+	if sn, _ := customerONU(t, svc, ctx, "cust_new"); sn.Valid {
+		t.Fatalf("a failed job must not link the customer, got %v", sn)
+	}
+}
+
+func TestRegisterONTCustomerRefusals(t *testing.T) {
+	svc, _, dev, _, ctx := setup(t)
+	customers(t, svc, ctx, [3]any{"cust_r7", int64(7), nil})
+	base := PlanRequest{OLTID: dev, Operation: "register_ont", Serial: sn1, Frame: 0, Slot: 4, Port: 7,
+		ServiceVLAN: 100, Gem: 1, LineProfileID: 40, SrvProfileID: 40}
+
+	unknown := base
+	unknown.PppoeUsername = "nobody"
+	if _, err := svc.Plan(ctx, unknown, "alice"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unknown customer: want conflict, got %v", err)
+	}
+	other := base
+	other.PppoeUsername, other.ResellerID = "cust_r7", new(int64)
+	*other.ResellerID = 8
+	if _, err := svc.Plan(ctx, other, "reseller8"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("another reseller's customer: want conflict, got %v", err)
+	}
+	own := base
+	own.PppoeUsername, own.ResellerID = "cust_r7", new(int64)
+	*own.ResellerID = 7
+	if _, err := svc.Plan(ctx, own, "reseller7"); err != nil {
+		t.Fatalf("own customer must be accepted: %v", err)
+	}
+	asp := base
+	asp.Operation, asp.PppoeUsername = "add_service_port", "cust_r7"
+	if _, err := svc.Plan(ctx, asp, "alice"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("customer on add_service_port: want conflict, got %v", err)
+	}
+}

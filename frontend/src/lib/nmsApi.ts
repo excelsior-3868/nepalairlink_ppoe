@@ -165,6 +165,49 @@ export interface Ont {
   reseller_name?: string
 }
 
+/** One ONT's page data (GET /olts/{id}/onts/{ontId}). Ages are seconds computed by the server's database clock. */
+export interface OntHealth {
+  id: number
+  olt_id: number
+  olt_name: string
+  vendor: string
+  serial_number: string
+  frame: number
+  slot: number
+  pon_port: number
+  ont_id: number
+  description: string
+  run_state: string
+  config_state: string
+  match_state: string
+  rx_power_dbm: number | null
+  olt_rx_power_dbm: number | null
+  tx_power_dbm: number | null
+  temperature_c: number | null
+  voltage_v: number | null
+  bias_ma: number | null
+  distance_m: number | null
+  last_down_cause: string | null
+  online_seconds: number | null
+  last_down_ago_s: number | null
+  optical_age_s: number | null
+  info_age_s: number | null
+  last_seen_age_s: number | null
+  customer_username: string | null
+  customer_name: string | null
+  wan_ip: string | null
+}
+
+/** Signal chart data (GET /olts/{id}/onts/{ontId}/optical?range=). Times are Unix seconds. */
+export interface OpticalHistory {
+  range: string
+  bucket_s: number
+  span_s: number
+  now: number
+  points: { t: number; rx: number | null; olt_rx: number | null; temperature_c: number | null; voltage_v: number | null }[]
+  summary: { rx_min: number | null; rx_max: number | null; olt_rx_min: number | null; olt_rx_max: number | null; samples: number }
+}
+
 export interface Template {
   id: number
   name: string

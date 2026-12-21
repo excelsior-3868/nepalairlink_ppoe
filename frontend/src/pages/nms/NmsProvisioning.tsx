@@ -31,6 +31,7 @@ interface NewForm {
   lp: string
   sp: string
   allowUndetected: boolean
+  customer: string // PPPoE username the ONT is for ('' = none); its CPE is linked when the job succeeds
 }
 
 interface Found {
@@ -38,6 +39,108 @@ interface Found {
   S: number
   P: number
   SN: string
+}
+
+interface CustomerHit {
+  username: string
+  full_name: string
+  onu_serial_number: string
+  reseller_name: string
+  online: number | boolean
+}
+
+// Optional PPPoE customer for a new ONT: searched by username or name among the customers this user may provision.
+function CustomerPicker({ oltId, value, onChange }: { oltId: number; value: string; onChange: (username: string) => void }) {
+  const [q, setQ] = useState('')
+  const [picked, setPicked] = useState<CustomerHit | null>(null)
+  const term = q.trim()
+  const search = useQuery({
+    queryKey: ['nms-customers', oltId, term],
+    queryFn: async () => (await nmsApi.get<CustomerHit[]>(`/olts/${oltId}/customers`, { params: { q: term } })).data,
+    enabled: !!oltId && !value && term.length >= 2,
+    staleTime: 30_000,
+  })
+
+  if (value) {
+    return (
+      <Field label="PPPoE Customer (Optional)">
+        <div className={`${inputCls} flex items-center justify-between gap-3`}>
+          <span className="min-w-0 truncate">
+            <span className="font-bold">{value}</span>
+            {picked?.full_name && <span className="text-slate-400 ml-2">{picked.full_name}</span>}
+          </span>
+          <button
+            type="button"
+            className="text-xs font-bold text-primary shrink-0"
+            onClick={() => {
+              onChange('')
+              setPicked(null)
+            }}
+          >
+            Change
+          </button>
+        </div>
+        {picked?.onu_serial_number && (
+          <span className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5 block">
+            This customer is linked to CPE {picked.onu_serial_number} now: it will be replaced by the new ONT.
+          </span>
+        )}
+      </Field>
+    )
+  }
+
+  return (
+    <Field label="PPPoE Customer (Optional)">
+      <div className="relative">
+        <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} className={`${inputCls} pl-9`} placeholder="Search username or name" />
+      </div>
+      <span className="text-[11px] text-muted-foreground mt-0.5 block">
+        The customer gets this ONT's CPE and optical signal as soon as the registration succeeds.
+      </span>
+      {term.length >= 2 && (
+        <div className="mt-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs sm:text-sm">
+          {search.isLoading ? (
+            <p className="p-3 text-slate-500">Searching...</p>
+          ) : search.error ? (
+            <div className="p-2"><ErrorBox msg={errMsg(search.error)} /></div>
+          ) : !search.data?.length ? (
+            <p className="p-3 text-slate-500">No customer matches "{term}".</p>
+          ) : (
+            <ul className="divide-y divide-slate-100 dark:divide-slate-800 max-h-64 overflow-y-auto">
+              {search.data.map((c) => (
+                <li key={c.username}>
+                  <button
+                    type="button"
+                    className="w-full text-left p-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center justify-between gap-3"
+                    onClick={() => {
+                      setPicked(c)
+                      setQ('')
+                      onChange(c.username)
+                    }}
+                  >
+                    <span className="min-w-0">
+                      <span className="font-bold">{c.username}</span>
+                      <span className="text-slate-400 ml-2">{c.full_name}</span>
+                      {c.reseller_name && <span className="block text-[11px] text-slate-400">{c.reseller_name}</span>}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-right">
+                      {c.onu_serial_number ? (
+                        <span className="font-mono text-slate-500">{c.onu_serial_number}</span>
+                      ) : (
+                        <span className="text-slate-400">No CPE</span>
+                      )}
+                      {!!c.online && <span className="block text-emerald-600 dark:text-emerald-400 font-semibold">Online</span>}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Field>
+  )
 }
 
 function NewOntStep({
@@ -196,6 +299,8 @@ function NewOntStep({
             </Field>
             </div>
           </div>
+
+          <CustomerPicker oltId={f.oltId} value={f.customer} onChange={(customer) => set({ customer })} />
 
           <Field label="Subscriber Description (Optional)">
             <input
@@ -481,13 +586,14 @@ function NewWizard({ olts }: { olts: Olt[] }) {
     gem: String(defaultGem),
     ...modeProfiles(defaultOlt, isDefaultUntagged),
     allowUndetected: false,
+    customer: '',
   }
 
   return (
     <WizardShell<NewForm>
       labels={LABELS}
       initial={initialForm}
-      sigOf={(f) => `${f.oltId}:${f.serial}:${f.frame}/${f.slot}/${f.port}:${f.vlan}:${f.gem}:${f.lp}:${f.sp}:${f.untagged}:${f.allowUndetected}:${f.desc}`}
+      sigOf={(f) => `${f.oltId}:${f.serial}:${f.frame}/${f.slot}/${f.port}:${f.vlan}:${f.gem}:${f.lp}:${f.sp}:${f.untagged}:${f.allowUndetected}:${f.desc}:${f.customer}`}
       fromJob={(p) => ({
         oltId: Number(p.olt_id),
         serial: String(p.serial ?? ''),
@@ -501,8 +607,9 @@ function NewWizard({ olts }: { olts: Olt[] }) {
         lp: String(p.line_profile_id ?? '40'),
         sp: String(p.srv_profile_id ?? '40'),
         allowUndetected: !!p.allow_undetected,
+        customer: String(p.pppoe_username ?? ''),
       })}
-      forNext={(f) => ({ ...f, serial: '', desc: '' })}
+      forNext={(f) => ({ ...f, serial: '', desc: '', customer: '' })}
       kind="registration"
       olts={olts}
       target={(f) => ({ oltId: f.oltId, serial: f.serial })}
@@ -526,6 +633,7 @@ function NewWizard({ olts }: { olts: Olt[] }) {
           untagged: f.untagged,
           tag_transform: f.untagged ? 'default' : 'translate',
           allow_undetected: f.allowUndetected,
+          ...(f.customer ? { pppoe_username: f.customer } : {}),
         }
         return (
           <ChecksStep
@@ -537,6 +645,9 @@ function NewWizard({ olts }: { olts: Olt[] }) {
                 <div><span className="text-slate-400">Port:</span> <span className="font-bold">{f.frame}/{f.slot}/{f.port}</span></div>
                 <div><span className="text-slate-400">VLAN:</span> <span className="font-bold">{f.vlan}</span></div>
                 <div><span className="text-slate-400">Mode:</span> <span className="font-bold">{f.untagged ? 'Untagged' : 'Tagged'}</span></div>
+                {f.customer && (
+                  <div className="col-span-2 sm:col-span-4"><span className="text-slate-400">Customer:</span> <span className="font-bold">{f.customer}</span></div>
+                )}
               </div>
             }
             body={body}

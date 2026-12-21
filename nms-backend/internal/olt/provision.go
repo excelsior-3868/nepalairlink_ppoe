@@ -70,6 +70,10 @@ type PlanRequest struct {
 	// untagged services on one GEM cannot coexist). Opt-in; the removal is rolled back by re-adding it.
 	ReplaceUntagged bool `json:"replace_untagged,omitempty"`
 
+	// register_ont: optional PPPoE customer (pppoe_customers.username) the ONT is for. When the job succeeds the
+	// serial is saved on that customer, so CPE and optical signal show at once instead of after the correlator.
+	PppoeUsername string `json:"pppoe_username,omitempty"`
+
 	// change_vlan: the service being replaced, as recorded in the customer record.
 	OldServicePortID int    `json:"old_service_port_id,omitempty"`
 	OldVLAN          int    `json:"old_vlan,omitempty"`
@@ -132,7 +136,11 @@ func idemKey(r PlanRequest) string {
 	if r.IdempotencyKey != "" {
 		return "client:" + r.IdempotencyKey
 	}
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%s|%d/%d/%d|%d|%d|%d|%d|%t|%s|%d|%d|%t|%t", r.Operation, r.OLTID, strings.ToUpper(r.Serial), r.Frame, r.Slot, r.Port, r.TemplateID, r.OldServicePortID, r.ServiceVLAN, r.Gem, r.Untagged, r.UplinkPort, r.LineProfileID, r.SrvProfileID, r.AllowUndetected, r.ReplaceUntagged)))
+	s := fmt.Sprintf("%s|%d|%s|%d/%d/%d|%d|%d|%d|%d|%t|%s|%d|%d|%t|%t", r.Operation, r.OLTID, strings.ToUpper(r.Serial), r.Frame, r.Slot, r.Port, r.TemplateID, r.OldServicePortID, r.ServiceVLAN, r.Gem, r.Untagged, r.UplinkPort, r.LineProfileID, r.SrvProfileID, r.AllowUndetected, r.ReplaceUntagged)
+	if r.PppoeUsername != "" { // appended only when set, so keys of jobs without a customer are unchanged
+		s += "|cust:" + strings.ToLower(r.PppoeUsername)
+	}
+	h := sha256.Sum256([]byte(s))
 	return "auto:" + hex.EncodeToString(h[:12])
 }
 
@@ -292,6 +300,9 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest, actor string) (job 
 	if err := ValidSN(req.Serial); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConflict, err)
 	}
+	if err := s.resolveCustomer(ctx, &req); err != nil {
+		return nil, err
+	}
 	key := idemKey(req)
 	if existing, err := s.byKey(ctx, key); err != nil {
 		return nil, err
@@ -357,6 +368,32 @@ func (s *Service) Plan(ctx context.Context, req PlanRequest, actor string) (job 
 		return nil, err
 	}
 	return s.persist(ctx, req, key, actor, before, p.st)
+}
+
+// resolveCustomer checks the optional PPPoE customer of a request and stores its username exactly as saved. Only
+// register_ont takes one, and a reseller may only name a customer of their own.
+func (s *Service) resolveCustomer(ctx context.Context, req *PlanRequest) error {
+	req.PppoeUsername = strings.TrimSpace(req.PppoeUsername)
+	if req.PppoeUsername == "" {
+		return nil
+	}
+	if req.Operation != "register_ont" {
+		return fmt.Errorf("%w: a PPPoE customer can only be given when registering an ONT", ErrConflict)
+	}
+	var username string
+	var resellerID sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT username, reseller_id FROM pppoe_customers WHERE username=?`, req.PppoeUsername).Scan(&username, &resellerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: PPPoE customer %q not found", ErrConflict, req.PppoeUsername)
+	}
+	if err != nil {
+		return err
+	}
+	if req.ResellerID != nil && (!resellerID.Valid || resellerID.Int64 != *req.ResellerID) {
+		return fmt.Errorf("%w: PPPoE customer %q belongs to another reseller", ErrConflict, req.PppoeUsername)
+	}
+	req.PppoeUsername = username
+	return nil
 }
 
 // freeServicePort chooses the service-port ID the way the field guide says (Workflow 0, step 3): the OLT's own

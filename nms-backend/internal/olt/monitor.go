@@ -57,6 +57,9 @@ func (m *Monitor) Cycle(ctx context.Context) {
 		}
 	}
 	rows.Close()
+	if err := PruneOpticalSamples(ctx, m.db); err != nil {
+		slog.Warn("olt monitor: prune optical samples", "err", err)
+	}
 	for _, t := range ts {
 		if err := m.pollOLT(ctx, t.id, t.ports); err != nil {
 			slog.Warn("olt monitor", "olt", t.id, "err", err)
@@ -105,20 +108,18 @@ func (m *Monitor) pollOLT(ctx context.Context, oltID int64, ports string) error 
 		opticalLeft := m.MaxOpticalPerCycle
 		for _, r := range ParseONTTable(out) {
 			online := strings.EqualFold(r.RunState, "online")
-			var rx *float64
+			var opt OpticalInfo
 			if online && opticalLeft > 0 {
 				if oc, err := DisplayONTOptical(r.SN); err == nil {
 					opticalLeft--
 					if o, err := ex.Run(ctx, oc); err == nil {
-						if v, ok := ParseRxPower(o); ok {
-							rx = &v
-						}
+						opt = ParseOpticalInfo(o)
 					} else if !isCLI(err) {
 						return err
 					}
 				}
 			}
-			if err := m.record(ctx, oltID, r, rx); err != nil {
+			if err := m.record(ctx, oltID, r, opt); err != nil {
 				slog.Error("olt monitor: record", "sn", r.SN, "err", err)
 			}
 		}
@@ -126,17 +127,32 @@ func (m *Monitor) pollOLT(ctx context.Context, oltID int64, ports string) error 
 	return nil
 }
 
-func (m *Monitor) record(ctx context.Context, oltID int64, r ONTRow, rx *float64) error {
-	_, err := m.db.ExecContext(ctx, `
+// record upserts the ONT row, stores its optical reading and feeds the alert engine.
+// online_since is assigned before run_state so it still sees the previous state: it is set to now only when an
+// offline ONT is seen online (an exact value comes from the single-ONT reload), and cleared when it goes down.
+func (m *Monitor) record(ctx context.Context, oltID int64, r ONTRow, opt OpticalInfo) error {
+	rx := opt.RxDBm
+	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO ont_inventory (serial_number, olt_id, frame, slot, pon_port, ont_id, run_state, config_state, match_state, rx_power_dbm, last_seen_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?, CASE WHEN ?='online' THEN NOW() END)
-		ON DUPLICATE KEY UPDATE olt_id=VALUES(olt_id), frame=VALUES(frame), slot=VALUES(slot),
+		ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),
+		  online_since=CASE WHEN VALUES(run_state)<>'online' THEN NULL
+		                    WHEN ont_inventory.run_state='offline' THEN NOW()
+		                    ELSE ont_inventory.online_since END,
+		  olt_id=VALUES(olt_id), frame=VALUES(frame), slot=VALUES(slot),
 		  pon_port=VALUES(pon_port), ont_id=VALUES(ont_id), run_state=VALUES(run_state), config_state=VALUES(config_state),
 		  match_state=VALUES(match_state), rx_power_dbm=COALESCE(VALUES(rx_power_dbm), ont_inventory.rx_power_dbm),
 		  last_seen_at=CASE WHEN VALUES(run_state)='online' THEN NOW() ELSE ont_inventory.last_seen_at END`,
 		r.SN, oltID, r.F, r.S, r.P, r.OntID, strings.ToLower(r.RunState), strings.ToLower(r.ConfigState), strings.ToLower(r.MatchState), rx, strings.ToLower(r.RunState))
 	if err != nil {
 		return err
+	}
+	if !opt.Empty() {
+		if id, err := res.LastInsertId(); err == nil && id > 0 {
+			if err := RecordOptical(ctx, m.db, id, opt); err != nil {
+				slog.Warn("olt monitor: optical", "sn", r.SN, "err", err)
+			}
+		}
 	}
 	label := fmt.Sprintf("ONT %s (%d/%d/%d id %d)", r.SN, r.F, r.S, r.P, r.OntID)
 	off := 0.0

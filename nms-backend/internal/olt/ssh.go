@@ -33,7 +33,8 @@ type SSHConfig struct {
 
 var (
 	// MA5683T follows the prompt with bell characters ("Name#\a \a "), so allow \a after [>#].
-	promptRe   = regexp.MustCompile(`(?:^|\n)[^\s\n]+(?:\([^)\n]*\))?[>#][\s\x07]*$`)
+	// Some HSGQ OLTs have spaces in their configured hostname (e.g. "SAKELA DIWAKAR HSGQ OLT> ").
+	promptRe   = regexp.MustCompile(`(?:^|\n)<?[A-Za-z0-9][A-Za-z0-9._-]*(?: [A-Za-z0-9][A-Za-z0-9._-]*)*(?:\([^)\n]*\))?[>#][\s\x07]*$`)
 	moreRe     = regexp.MustCompile(`-{2,}\s*More\s*\(.*?\)\s*-{2,}`)
 	crPromptRe = regexp.MustCompile(`\{\s*<cr>[^\n]*\}\s*:\s*$`)
 	moreTailRe = regexp.MustCompile(`-{2,}\s*More\s*\(.*?\)\s*-{2,}\s*$`)

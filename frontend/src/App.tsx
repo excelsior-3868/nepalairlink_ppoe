@@ -40,6 +40,7 @@ import NmsDevices from './pages/nms/NmsDevices'
 import NmsDeviceDetail from './pages/nms/NmsDeviceDetail'
 import NmsAlerts from './pages/nms/NmsAlerts'
 import NmsRegisteredOnts from './pages/nms/NmsRegisteredOnts'
+import NmsOntDetail from './pages/nms/NmsOntDetail'
 import NmsProvisioning from './pages/nms/NmsProvisioning'
 import NmsAlertingSettings from './pages/nms/NmsAlertingSettings'
 import NmsAudit from './pages/nms/NmsAudit'
@@ -154,6 +155,7 @@ export default function App() {
         <Route path="/nms/devices/:id" element={<Guard perm="view_olts" roles={['admin', 'reseller']}><NmsDeviceDetail /></Guard>} />
         <Route path="/nms/alerts" element={<Guard roles={['admin', 'reseller']}><NmsAlerts /></Guard>} />
         <Route path="/nms/registered-onts" element={<Guard perm="view_registered_onts" roles={['admin', 'reseller']}><NmsRegisteredOnts /></Guard>} />
+        <Route path="/nms/onts/:oltId/:ontId" element={<Guard perm="view_registered_onts" roles={['admin', 'reseller']}><NmsOntDetail /></Guard>} />
         <Route path="/nms/provisioning" element={<Guard perm="olt_provisioning" roles={['admin', 'reseller']}><NmsProvisioning /></Guard>} />
         <Route path="/nms/settings" element={<Guard perm="manage_olts" roles={['admin']}><NmsAlertingSettings /></Guard>} />
         <Route path="/nms/audit" element={<Guard perm="view_olt_audit_log" roles={['admin', 'reseller']}><NmsAudit /></Guard>} />
