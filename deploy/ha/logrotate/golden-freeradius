@@ -1,12 +1,11 @@
-# FreeRADIUS logs inside the radius_logs volume (host path: the volume's _data directory).
-# radacct/golden-buffer/ is the replay listener's spool: it deletes its own files, so it must
-# not be rotated. NAS directories are named by IP address; the [!g]* glob skips golden-buffer.
-# copytruncate: FreeRADIUS keeps its files open and is not signalled.
-/var/log/freeradius/radius.log /var/log/freeradius/radacct/[!g]*/detail* {
+# FreeRADIUS main log inside the radius_logs volume (host path: the volume's _data directory).
+# radacct detail files are NOT handled here: they are already one file per day per NAS, so they
+# are compressed and aged out by deploy/ha/radacct-retention.sh instead.
+# copytruncate: FreeRADIUS keeps the file open and is not signalled.
+/var/log/freeradius/radius.log {
     daily
     rotate 30
     compress
-    delaycompress
     copytruncate
     missingok
     notifempty

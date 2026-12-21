@@ -73,12 +73,14 @@ test_ovpn_health_ok_resets_fails() {
 }
 
 test_backup_without_rclone_exits_zero() {
-  mkdir -p "$TMP/bin"; export BACKUP_DIR="$TMP/bk" PATH="$TMP/bin:$PATH"
-  printf '#!/bin/sh\nhead -c 4000 /dev/urandom | base64\n' > "$TMP/bin/docker"; chmod +x "$TMP/bin/docker"
-  printf '#!/bin/sh\necho rclone-called >> "$TMP/rclone.log"\nexit 0\n' > "$TMP/bin/rclone"; chmod +x "$TMP/bin/rclone"
-  TMP="$TMP" RCLONE_REMOTE="" RETENTION_DAYS=14 bash "$REPO_ROOT/deploy/backup-golden-db.sh"
-  ls "$TMP/bk"/airlink_golden_*.sql.gz >/dev/null
-  [ ! -e "$TMP/rclone.log" ]
+  (
+    mkdir -p "$TMP/bin"; export BACKUP_DIR="$TMP/bk" PATH="$TMP/bin:$PATH"
+    printf '#!/bin/sh\nhead -c 4000 /dev/urandom | base64\n' > "$TMP/bin/docker"; chmod +x "$TMP/bin/docker"
+    printf '#!/bin/sh\necho rclone-called >> "$TMP/rclone.log"\nexit 0\n' > "$TMP/bin/rclone"; chmod +x "$TMP/bin/rclone"
+    TMP="$TMP" RCLONE_REMOTE="" RETENTION_DAYS=14 bash "$REPO_ROOT/deploy/backup-golden-db.sh"
+    ls "$TMP/bk"/airlink_golden_*.sql.gz >/dev/null
+    [ ! -e "$TMP/rclone.log" ]
+  )
 }
 
 test_jobs_crontab_has_both_jobs_in_kathmandu() {
@@ -151,4 +153,44 @@ test_compose_golden_jobs_service() {
     assert_contains "$j" 'GOLDEN_JOBS_IN_NMS_NETNS: "1"' "($f)"
     assert_not_contains "$(docker compose -f "$REPO_ROOT/$f" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config --services)" golden-jobs "($f)"
   done
+}
+
+# --- radacct-retention.sh: detail files are one per day per NAS, so gzip + age out instead of logrotate ---
+RET="$REPO_ROOT/deploy/ha/radacct-retention.sh"
+_radacct_tree() {
+  export RADACCT_DIR="$TMP/radacct"
+  mkdir -p "$RADACCT_DIR"/{10.0.0.1,192.168.5.9,golden-buffer,notanip}
+  for d in 10.0.0.1 192.168.5.9 golden-buffer notanip; do
+    echo n > "$RADACCT_DIR/$d/detail-new"
+    echo o > "$RADACCT_DIR/$d/detail-old"; touch -d '3 days ago' "$RADACCT_DIR/$d/detail-old"
+    echo v > "$RADACCT_DIR/$d/detail-ancient"; touch -d '40 days ago' "$RADACCT_DIR/$d/detail-ancient"
+    echo z | gzip > "$RADACCT_DIR/$d/detail-oldgz.gz"; touch -d '45 days ago' "$RADACCT_DIR/$d/detail-oldgz.gz"
+  done
+}
+test_radacct_gzips_files_older_than_a_day() {
+  _radacct_tree; bash "$RET"
+  [ -f "$RADACCT_DIR/10.0.0.1/detail-old.gz" ] && [ ! -e "$RADACCT_DIR/10.0.0.1/detail-old" ]
+  [ -f "$RADACCT_DIR/10.0.0.1/detail-new" ]
+  assert_eq "$(zcat "$RADACCT_DIR/10.0.0.1/detail-old.gz")" o
+}
+test_radacct_deletes_older_than_retention() {
+  _radacct_tree; bash "$RET"
+  [ ! -e "$RADACCT_DIR/10.0.0.1/detail-ancient" ] && [ ! -e "$RADACCT_DIR/10.0.0.1/detail-ancient.gz" ]
+  [ ! -e "$RADACCT_DIR/192.168.5.9/detail-oldgz.gz" ]
+  [ -f "$RADACCT_DIR/192.168.5.9/detail-old.gz" ]
+  RETENTION_DAYS=2 bash "$RET"; [ ! -e "$RADACCT_DIR/10.0.0.1/detail-old.gz" ]
+}
+test_radacct_never_touches_golden_buffer() {
+  _radacct_tree; bash "$RET"
+  for f in detail-new detail-old detail-ancient detail-oldgz.gz; do [ -f "$RADACCT_DIR/golden-buffer/$f" ]; done
+}
+test_radacct_skips_non_ip_dirs() {
+  _radacct_tree; bash "$RET"
+  for f in detail-new detail-old detail-ancient detail-oldgz.gz; do [ -f "$RADACCT_DIR/notanip/$f" ]; done
+}
+test_radacct_idempotent() {
+  _radacct_tree; bash "$RET"
+  before="$(cd "$RADACCT_DIR" && find . -type f | sort)"; out="$(bash "$RET")"
+  assert_eq "$(cd "$RADACCT_DIR" && find . -type f | sort)" "$before"
+  assert_contains "$out" "gzipped 0"; assert_contains "$out" "deleted 0"
 }
