@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Test stub: records the call, replays canned output/exit code from $TMP.
 n="$(basename "$0")"
-echo "$0 $*" >> "$TMP/calls.log"
+echo "$0 $*" >> "$TMP/calls.log"; echo "$0 $*" >> "$TMP/order.log"
 # Calls that read SQL on stdin (`exec -i`): capture it and the MYSQL_PWD presence for assertions.
-case " $* " in *" -i "*) [ -t 0 ] || { cat > "$TMP/docker.stdin"; cat "$TMP/docker.stdin" >> "$TMP/docker.stdin.all"; }; echo "MYSQL_PWD=${MYSQL_PWD:-}" > "$TMP/docker.env";; esac
+case " $* " in *" -i "*) [ -t 0 ] || { cat > "$TMP/docker.stdin"; cat "$TMP/docker.stdin" >> "$TMP/docker.stdin.all"; echo "docker-sql: $(tr '\n' ' ' < "$TMP/docker.stdin")" >> "$TMP/order.log"; }; echo "MYSQL_PWD=${MYSQL_PWD:-}" > "$TMP/docker.env";; esac
 # Per-call sequence like the curl stub: stub.docker.out.N / .rc.N for the Nth call win over the plain files.
 c=$(( $(cat "$TMP/docker.count" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$TMP/docker.count"
 out="$TMP/stub.$n.out"; rc="$TMP/stub.$n.rc"

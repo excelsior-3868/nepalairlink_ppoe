@@ -136,3 +136,28 @@ test_mt_curl_failure_logs_exit_code() {
   assert_contains "$(cat "$HA_DIR/ha-history.log")" "curl exit 28"
   assert_not_contains "$(cat "$HA_DIR/ha-history.log")" s3cretpw
 }
+test_mt_export_writes_text_body() {
+  _mt_setup; printf '# jan/01/2026\n/ip address\nadd address=1.2.3.4\n' > "$TMP/stub.curl.out"
+  mt_export "$TMP/x.rsc"
+  assert_contains "$(cat "$TMP/x.rsc")" "/ip address"
+  assert_contains "$(cat "$TMP/curl.args")" "--pinnedpubkey sha256//abc="
+  assert_contains "$(cat "$TMP/curl.args")" "-X POST"
+  assert_contains "$(cat "$TMP/curl.args")" "/rest/export"
+  assert_contains "$(cat "$TMP/curl.stdin")" 'user = "api:s3cretpw"'
+  assert_not_contains "$(cat "$TMP/curl.args")" s3cretpw
+}
+test_mt_export_empty_or_failed_is_nonzero() {
+  _mt_setup; : > "$TMP/stub.curl.out"
+  local rc=0; mt_export "$TMP/x.rsc" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 2
+  echo 28 > "$TMP/stub.curl.rc"; echo text > "$TMP/stub.curl.out"; rc=0
+  mt_export "$TMP/y.rsc" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 2
+  [ ! -e "$TMP/y.rsc" ]
+}
+test_mt_export_requires_pinned_key() {
+  _mt_setup; MT_PINNED_KEY=""
+  local rc=0; mt_export "$TMP/x.rsc" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 2
+  [ ! -e "$TMP/calls.log" ]
+}

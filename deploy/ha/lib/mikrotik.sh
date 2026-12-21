@@ -1,10 +1,9 @@
 # RouterOS v7 REST client for the Golden HA scripts. Sourced after ha.sh, never executed.
 # Needs MT_URL MT_USER MT_PASS MT_PINNED_KEY (ha_load_env) and LOCAL_IP/VPS_IP (ha.sh).
 
-# mt_call <GET|POST|PATCH> <path> [json]: body on stdout.
-# Exit 0 ok; 1 RouterOS REST error object; 2 unreachable (curl failure, empty or non-JSON body).
-mt_call() {
-  local method="$1" path="$2" data="${3:-}" body rc=0 cred
+# _mt_curl <method> <path> [json]: raw body on stdout. Exit 0 ok, 2 on refused TLS pin or curl failure.
+_mt_curl() {
+  local method="$1" path="$2" data="${3:-}" cred rc=0
   if [ -z "${MT_PINNED_KEY:-}" ]; then ha_log "mikrotik: MT_PINNED_KEY empty, refusing unpinned TLS"; return 2; fi
   local args=(-sS -m 5 -k --pinnedpubkey "$MT_PINNED_KEY" -K - -X "$method")
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
@@ -12,8 +11,25 @@ mt_call() {
   cred="$(MT_USER="$MT_USER" MT_PASS="$MT_PASS" python3 -c 'import os
 q=lambda v:v.replace("\\","\\\\").replace("\"","\\\"")
 print("user = \"%s:%s\""%(q(os.environ["MT_USER"]),q(os.environ["MT_PASS"])))')"
-  body="$(printf '%s\n' "$cred" | curl "${args[@]}" "$MT_URL/rest/$path" 2>/dev/null)" || rc=$?
+  printf '%s\n' "$cred" | curl "${args[@]}" "$MT_URL/rest/$path" 2>/dev/null || rc=$?
   if [ "$rc" -ne 0 ]; then ha_log "mikrotik: curl exit $rc for $method $path"; return 2; fi
+}
+
+# mt_export <outfile>: POST /export; RouterOS answers plain text, not JSON. Exit 0 only for a non-empty body.
+mt_export() {
+  local out="$1" body rc=0
+  body="$(_mt_curl POST export)" || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  [ -n "$body" ] || { ha_log "mikrotik: export returned an empty body"; return 2; }
+  printf '%s\n' "$body" > "$out" || return 2
+}
+
+# mt_call <GET|POST|PATCH> <path> [json]: body on stdout.
+# Exit 0 ok; 1 RouterOS REST error object; 2 unreachable (curl failure, empty or non-JSON body).
+mt_call() {
+  local body rc=0
+  body="$(_mt_curl "$@")" || rc=$?
+  [ "$rc" -eq 0 ] || return 2
   printf '%s' "$body" | python3 -c 'import json,sys
 raw=sys.stdin.read()
 try:

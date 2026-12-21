@@ -3,7 +3,7 @@
 # Per-call sequence: if stub.curl.out.N / stub.curl.rc.N exist for the Nth call they win;
 # otherwise the plain stub.curl.out / stub.curl.rc are used.
 n="$(basename "$0")"
-echo "$0 $*" >> "$TMP/calls.log"
+echo "$0 $*" >> "$TMP/calls.log"; echo "$0 $*" >> "$TMP/order.log"
 echo "$*" >> "$TMP/curl.args"
 [ -t 0 ] || cat >> "$TMP/curl.stdin"
 c=$(( $(cat "$TMP/curl.count" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$TMP/curl.count"
