@@ -6,7 +6,7 @@ import {
   Database, Ticket, LogOut, Wifi, Router, ShieldCheck, Shield,
   ChevronDown, ChevronRight, ChevronsLeft, Key, Gauge, ArrowLeftRight, Menu, X, Terminal, Calendar,
   BookOpen, Receipt, Scale, CreditCard, UsersRound, Palette, TrendingUp, Activity, Percent,
-  Network, Server, Radio, AlertTriangle, UserCog
+  Network, Server, Radio, AlertTriangle, UserCog, Rocket
 } from 'lucide-react'
 
 import { Role, useAuth } from '../lib/auth'
@@ -95,6 +95,7 @@ const NAV: NavItem[] = [
       { to: '/nas', label: 'NAS / Routers', roles: ['admin'], icon: Router, color: 'text-violet-500' },
       { to: '/permissions', label: 'Permissions', roles: ['admin'], icon: ShieldCheck, color: 'text-rose-600' },
       { to: '/logs', label: 'Login Logs', roles: ['admin'], icon: ShieldCheck, color: 'text-pink-500' },
+      { to: '/settings/deployment', label: 'Deployment Guide', roles: ['admin'], icon: Rocket, color: 'text-sky-500' },
     ]
   }
 ]

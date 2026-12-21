@@ -32,6 +32,7 @@ import OnlineUsers from './pages/OnlineUsers'
 import PppoeCustomers from './pages/PppoeCustomers'
 import BrandingSettings from './pages/BrandingSettings'
 import SecuritySettings from './pages/SecuritySettings'
+import DeploymentGuide from './pages/DeploymentGuide'
 import PppoeSalesSummary from './pages/PppoeSalesSummary'
 import PppoeCommissionSummary from './pages/PppoeCommissionSummary'
 import Monitoring from './pages/Monitoring'
@@ -147,6 +148,7 @@ export default function App() {
         <Route path="/settings/voucher-card" element={<Guard roles={['admin', 'reseller', 'seller']} hotspot><VoucherCardDesigner /></Guard>} />
         <Route path="/settings/api-tokens" element={<Guard perm="manage_api_tokens" roles={['admin', 'reseller', 'seller']}><ApiTokens /></Guard>} />
         <Route path="/settings/seasons" element={<Guard perm="view_settings" roles={['admin']}><SeasonDuration /></Guard>} />
+        <Route path="/settings/deployment" element={<Guard perm="view_settings" roles={['admin']}><DeploymentGuide /></Guard>} />
 
         {/* NMS Network Management System */}
         <Route path="/nms" element={<Navigate to="/nms/devices" replace />} />

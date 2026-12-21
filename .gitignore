@@ -36,3 +36,6 @@ client*.ovpn
 # Python bytecode caches
 __pycache__/
 *.pyc
+
+# Local-server ship target (deploy/ship-images.sh)
+/deploy/ship.env
