@@ -20,6 +20,7 @@ EOT
 _status() { # io sql lag
   printf '*************************** 1. row ***************************\n Slave_IO_Running: %s\n Slave_SQL_Running: %s\n Seconds_Behind_Master: %s\n' "$1" "$2" "$3" > "$TMP/stub.docker.out"
 }
+_peer_ok() { printf '0\t\n' > "$TMP/stub.docker.out.1"; } # 1st docker call = peer pre-check
 SEED="$REPO_ROOT/deploy/ha/repl-seed.sh"
 MON="$REPO_ROOT/deploy/ha/repl-monitor.sh"
 
@@ -59,7 +60,7 @@ test_seed_dry_run_uses_peer_override_and_local_default() {
 }
 test_seed_runs_and_sets_role() {
   _repl_env vps; use_stubs; echo fenced > "$HA_DIR/role"
-  _status Yes Yes 0
+  _status Yes Yes 0; _peer_ok
   SEED_POLL=0 bash "$SEED" --from-peer >/dev/null 2>&1
   assert_eq "$(cat "$HA_DIR/role")" secondary
   c="$(cat "$TMP/calls.log")"
@@ -69,10 +70,49 @@ test_seed_runs_and_sets_role() {
 }
 test_seed_failure_alerts_and_keeps_role() {
   _repl_env vps; use_stubs; echo fenced > "$HA_DIR/role"
-  _status Yes No 5
+  _status Yes No 5; _peer_ok
   rc=0; SEED_TIMEOUT=0 SEED_POLL=0 bash "$SEED" --from-peer >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" 1
   assert_eq "$(cat "$HA_DIR/role")" fenced
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" crit
+}
+
+test_seed_refuses_unknown_role_without_initial() {
+  _repl_env; use_stubs
+  rc=0; out="$(bash "$SEED" --from-peer 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "--initial"
+  [ ! -e "$TMP/calls.log" ]
+}
+test_seed_allows_unknown_with_initial() {
+  _repl_env; use_stubs; _status Yes Yes 0; _peer_ok
+  SEED_POLL=0 bash "$SEED" --from-peer --initial >/dev/null 2>&1
+  assert_eq "$(cat "$HA_DIR/role")" secondary
+}
+test_seed_refuses_primary_even_with_initial() {
+  _repl_env; use_stubs; echo primary > "$HA_DIR/role"
+  rc=0; out="$(bash "$SEED" --from-peer --initial 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "refusing to overwrite a primary"
+  [ ! -e "$TMP/calls.log" ]
+}
+test_seed_aborts_before_reset_when_peer_unreachable() {
+  _repl_env; use_stubs; echo fenced > "$HA_DIR/role"
+  echo 1 > "$TMP/stub.docker.rc.1"
+  rc=0; bash "$SEED" --from-peer >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(wc -l < "$TMP/calls.log")" 1
+  assert_not_contains "$(cat "$TMP/docker.stdin")" "RESET MASTER"
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" crit
+  assert_eq "$(cat "$HA_DIR/role")" fenced
+}
+test_seed_aborts_when_peer_read_only() {
+  _repl_env; use_stubs; echo fenced > "$HA_DIR/role"
+  printf '1\t\n' > "$TMP/stub.docker.out.1"
+  rc=0; bash "$SEED" --from-peer >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(wc -l < "$TMP/calls.log")" 1
+  assert_not_contains "$(cat "$TMP/docker.stdin")" "RESET MASTER"
   assert_contains "$(cat "$HA_DIR/ha-alerts.log")" crit
 }
 

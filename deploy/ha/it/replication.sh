@@ -103,6 +103,7 @@ if [ "$PHASE" = full ]; then
   echo "== seeded replication (repl-seed.sh on the replica, peer = primary container)"
   [ -f "$ITEST_DIR/deploy/ha/repl-seed.sh" ] || fail "PHASE=full requires deploy/ha/repl-seed.sh"
   HA_TMP="$(mktemp -d "$ITEST_DIR/ha-state.XXXXXX")"
+  trap 'rm -rf "$HA_TMP"; cleanup' EXIT
   cat > "$HA_TMP/ha.env" <<EOF_ENV
 HA_SITE=vps
 HA_DIR=$HA_TMP
@@ -122,7 +123,7 @@ EOF_ENV
   # A row that exists before seeding must arrive through the dump.
   q "$PRI" "set global read_only=0"
   q "$PRI" "create table airlink_golden.itest_pre (i int primary key)"; q "$PRI" "insert into airlink_golden.itest_pre values (1)"
-  q "$PRI" "set global read_only=1"
+  echo fenced > "$HA_TMP/role"
   HA_ENV="$HA_TMP/ha.env" bash "$ITEST_DIR/deploy/ha/repl-seed.sh" --from-peer
   eq "$(cat "$HA_TMP/role")" secondary "role file"
   eq "$(q "$REP" 'select count(*) from airlink_golden.itest_pre')" 1 "dumped row present"
@@ -141,7 +142,6 @@ EOF_ENV
   st="$(docker exec -i "$REP" mariadb -h127.0.0.1 -uroot -p"$ROOT_PW" -e 'show slave status\G')"
   has "$st" "Master_SSL_Allowed: Yes" "Master_SSL_Allowed"
   has "$st" "Slave_IO_Running: Yes" "IO thread"; has "$st" "Slave_SQL_Running: Yes" "SQL thread"
-  # repl_golden is REQUIRE SSL, so a running IO thread proves the link is TLS; also check the handshake state.
-  rm -rf "$HA_TMP"
+  # repl_golden is REQUIRE SSL, so a running IO thread proves the link is TLS.
 fi
 echo "ALL OK"

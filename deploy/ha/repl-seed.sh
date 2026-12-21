@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Seed this server as a replica of the peer and start GTID replication.
-#   repl-seed.sh --from-peer [--dry-run]
+#   repl-seed.sh --from-peer [--initial] [--dry-run]
+# Allowed roles: fenced, resyncing, secondary, standby. 'unknown' (no role file) needs --initial; primary is always refused.
 # Env (ha.env, path in $HA_ENV): REPL_GOLDEN_PASSWORD, RESYNC_GOLDEN_PASSWORD, HA_ADMIN_PASSWORD;
 # optional PEER_DB_HOST/PEER_DB_PORT (endpoint override), SEED_TIMEOUT (600), SEED_POLL (5).
 set -euo pipefail
@@ -9,21 +10,27 @@ HA_SCRIPT=repl-seed.sh
 # shellcheck disable=SC1091
 . "$HA_HERE/lib/ha.sh"
 
-FROM_PEER=0; DRY=0
+FROM_PEER=0; DRY=0; INITIAL=0
 for a in "$@"; do
   case "$a" in
     --from-peer) FROM_PEER=1 ;;
     --dry-run) DRY=1 ;;
-    *) echo "usage: repl-seed.sh --from-peer [--dry-run]" >&2; exit 2 ;;
+    --initial) INITIAL=1 ;;
+    *) echo "usage: repl-seed.sh --from-peer [--initial] [--dry-run]" >&2; exit 2 ;;
   esac
 done
-[ "$FROM_PEER" = 1 ] || { echo "usage: repl-seed.sh --from-peer [--dry-run]" >&2; exit 2; }
+[ "$FROM_PEER" = 1 ] || { echo "usage: repl-seed.sh --from-peer [--initial] [--dry-run]" >&2; exit 2; }
 
 ha_load_env "${HA_ENV:-/etc/golden-ha/ha.env}" || exit 1
 mkdir -p "$HA_DIR"
-if [ "$(ha_role_get)" = primary ]; then
-  echo "repl-seed: refusing to overwrite a primary (role is primary)" >&2; exit 1
-fi
+role="$(ha_role_get)"
+case "$role" in
+  fenced|resyncing|secondary|standby) ;;
+  primary) echo "repl-seed: refusing to overwrite a primary (role is primary)" >&2; exit 1 ;;
+  *) if [ "$INITIAL" != 1 ]; then
+       echo "repl-seed: role is '$role'; refusing to overwrite without --initial" >&2; exit 1
+     fi ;;
+esac
 ha_peer_endpoint
 TIMEOUT="${SEED_TIMEOUT:-600}"; POLL="${SEED_POLL:-5}"
 NEW_ROLE=standby; [ "$HA_SITE" = vps ] && NEW_ROLE=secondary
@@ -37,6 +44,7 @@ change_master() { # $1 = password text to embed
 
 if [ "$DRY" = 1 ]; then
   echo "+ ha_lock seed"
+  echo "+ peer pre-check via $PEER_HOST:$PEER_PORT: SELECT @@read_only, @@gtid_binlog_pos (must answer, read_only must be 0)"
   echo "+ SQL (local, root): STOP SLAVE; RESET SLAVE ALL; RESET MASTER;"
   echo "+ MYSQL_PWD=<resync_golden> docker exec -i -e MYSQL_PWD $DB_CONTAINER sh -c '$DUMP_SH' $PEER_HOST $PEER_PORT"
   echo "+   | { echo 'SET SESSION sql_log_bin=0;'; cat; } | docker exec -i $DB_CONTAINER mariadb -uroot (root password read inside the container)"
@@ -52,6 +60,11 @@ for k in REPL_GOLDEN_PASSWORD RESYNC_GOLDEN_PASSWORD; do
   [ -n "${!k:-}" ] || die "$k is not set"
 done
 ha_lock seed || die "another seed is running"
+
+# Nothing is wiped unless the peer answers and is the writable primary.
+pre="$(ha_peer_sql "SELECT @@read_only, @@gtid_binlog_pos" 2>/dev/null)" || die "peer $PEER_HOST:$PEER_PORT unreachable; nothing changed"
+ro="$(printf '%s\n' "$pre" | head -1 | cut -f1)"
+[ "$ro" = 0 ] || die "peer $PEER_HOST:$PEER_PORT is not a writable primary (read_only='$ro'); nothing changed"
 
 ha_log "seeding from $PEER_HOST:$PEER_PORT as $HA_SITE"
 ha_sql "STOP SLAVE; RESET SLAVE ALL; RESET MASTER;" >/dev/null || die "cannot reset local replication state"
