@@ -1,0 +1,85 @@
+HA_DIR="$REPO_ROOT/deploy/ha"
+INSTALL_HA="$HA_DIR/install-ha.sh"
+
+test_link_unit_has_exact_forwards() {
+  u="$HA_DIR/systemd/golden-link.service"
+  grep -qF -- '-R 172.30.0.1:3307:172.21.0.2:3306' "$u"
+  grep -qF -- '-R 127.0.0.1:2223:127.0.0.1:22' "$u"
+  grep -qF -- '-L 172.21.0.1:3308:172.30.0.2:3306' "$u"
+  grep -qF 'golden-link@169.58.174.21' "$u"
+  grep -qF 'User=golden' "$u"
+  grep -qF 'StrictHostKeyChecking=yes' "$u"
+  grep -qF 'BatchMode=yes' "$u"
+  grep -qF 'StartLimitIntervalSec=0' "$u"
+}
+test_link_unit_exits_on_forward_failure() {
+  u="$HA_DIR/systemd/golden-link.service"
+  grep -qF 'ExitOnForwardFailure=yes' "$u"
+  grep -qF 'ServerAliveInterval=15' "$u"
+  grep -qF 'ServerAliveCountMax=3' "$u"
+  grep -qF 'Restart=always' "$u"
+  grep -qF 'RestartSec=10' "$u"
+}
+test_sshd_snippet_limits_listen_and_open() {
+  s="$HA_DIR/vps/sshd-golden-link.conf"
+  grep -qF 'Match User golden-link' "$s"
+  grep -qF 'PermitListen 172.30.0.1:3307 127.0.0.1:2223' "$s"
+  grep -qF 'PermitOpen 172.30.0.2:3306' "$s"
+  grep -qF 'GatewayPorts clientspecified' "$s"
+  grep -qF 'ForceCommand /bin/false' "$s"
+  grep -qF 'PasswordAuthentication no' "$s"
+}
+test_sshd_snippet_passes_sshd_t() {
+  if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then echo "    note: sshd not found, skipping"; return 0; fi
+  local sshd; sshd="$(command -v sshd || echo /usr/sbin/sshd)"
+  ssh-keygen -q -t ed25519 -N '' -f "$TMP/hostkey"
+  printf 'HostKey %s\nInclude %s\n' "$TMP/hostkey" "$HA_DIR/vps/sshd-golden-link.conf" > "$TMP/sshd_config"
+  "$sshd" -t -f "$TMP/sshd_config"
+}
+test_install_link_vps_dry_run_opens_3307_only_on_bridge() {
+  out="$(bash "$INSTALL_HA" --site vps --dry-run --egress-ip 203.0.113.9 --pubkey-file <(echo 'ssh-ed25519 AAAAtest golden-link') 2>&1)"
+  assert_contains "$out" "172.30.0.1"
+  assert_contains "$out" "172.30.0.0/16"
+  assert_contains "$out" "3307"
+  assert_not_contains "$out" "0.0.0.0"
+  assert_contains "$out" "useradd -r -m -s /usr/sbin/nologin golden-link"
+  assert_contains "$out" "/etc/ssh/sshd_config.d/golden-link.conf"
+}
+test_install_link_vps_sshd_t_before_reload() {
+  out="$(bash "$INSTALL_HA" --site vps --dry-run 2>&1)"
+  a="$(grep -n 'sshd -t' <<<"$out" | head -1 | cut -d: -f1)"
+  b="$(grep -n 'systemctl reload ssh' <<<"$out" | head -1 | cut -d: -f1)"
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]
+}
+test_install_link_vps_dry_run_prints_placeholders() {
+  out="$(bash "$INSTALL_HA" --site vps --dry-run 2>&1)"
+  assert_contains "$out" "@SITE_EGRESS_IP@"
+  assert_contains "$out" "@GOLDEN_LINK_PUBKEY@"
+}
+test_install_link_vps_requires_egress_ip_and_pubkey() {
+  echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  assert_fails bash "$INSTALL_HA" --site vps --pubkey-file "$TMP/k.pub"
+  assert_fails bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9
+}
+test_install_link_vps_renders_authorized_keys() {
+  echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  out="$(bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" --print-authorized-keys)"
+  assert_contains "$out" 'from="203.0.113.9",restrict'
+  assert_contains "$out" 'ssh-ed25519 AAAA k'
+  assert_not_contains "$out" '@'
+}
+test_install_link_local_dry_run() {
+  out="$(bash "$INSTALL_HA" --site local --dry-run 2>&1)"
+  assert_contains "$out" "172.21.0.0/16"
+  assert_contains "$out" "172.21.0.1"
+  assert_contains "$out" "3308"
+  assert_contains "$out" "/etc/systemd/system/golden-link.service"
+  assert_contains "$out" "systemctl daemon-reload"
+  assert_contains "$out" "systemctl enable --now golden-link"
+  assert_contains "$out" "/etc/golden-ha"
+  assert_not_contains "$out" "0.0.0.0"
+}
+test_install_ha_rejects_bad_site() {
+  assert_fails bash "$INSTALL_HA" --site nowhere --dry-run
+  assert_fails bash "$INSTALL_HA" --dry-run
+}

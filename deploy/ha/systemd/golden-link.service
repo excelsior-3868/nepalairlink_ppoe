@@ -1,0 +1,24 @@
+[Unit]
+Description=Golden HA SSH link to the VPS (reverse + local forwards)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=golden
+Restart=always
+RestartSec=10
+ExecStart=/usr/bin/ssh -N \
+  -o BatchMode=yes \
+  -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile=/etc/golden-ha/known_hosts \
+  -i /etc/golden-ha/golden-link.key \
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+  -o ExitOnForwardFailure=yes \
+  -R 172.30.0.1:3307:172.21.0.2:3306 \
+  -R 127.0.0.1:2223:127.0.0.1:22 \
+  -L 172.21.0.1:3308:172.30.0.2:3306 \
+  golden-link@169.58.174.21
+
+[Install]
+WantedBy=multi-user.target
