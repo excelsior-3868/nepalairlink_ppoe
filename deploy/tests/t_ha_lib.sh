@@ -60,6 +60,7 @@ test_ha_alert_webhook_failure_is_ignored() {
   _ha_env http://hook.test/x; use_stubs
   echo 7 > "$TMP/stub.curl.rc"
   ha_alert crit "boom" 2>/dev/null
+  assert_contains "$(cat "$TMP/curl.args")" "http://hook.test/x"
 }
 test_ha_lock_second_holder_fails() {
   _ha_env
@@ -93,4 +94,33 @@ test_ha_json_get() {
   echo '{"a":"x","n":3}' > "$TMP/j.json"
   assert_eq "$(ha_json_get "$TMP/j.json" a)" x
   assert_eq "$(ha_json_get "$TMP/j.json" n)" 3
+}
+test_ha_sql_fails_without_password() {
+  _ha_env; use_stubs; DB_ROOT_PASSWORD=""
+  out="$( (ha_sql "select 1") 2>&1 )" && return 1
+  assert_contains "$out" "DB_ROOT_PASSWORD"
+  [ ! -e "$TMP/calls.log" ]
+}
+test_ha_peer_sql_fails_without_password() {
+  _ha_env; use_stubs; unset HA_ADMIN_PASSWORD
+  out="$( (ha_peer_sql "select 1") 2>&1 )" && return 1
+  assert_contains "$out" "HA_ADMIN_PASSWORD"
+  [ ! -e "$TMP/calls.log" ]
+}
+test_ha_json_get_bool_and_null() {
+  _ha_env
+  echo '{"t":true,"f":false,"z":null,"o":{"a":1},"l":[1,2]}' > "$TMP/j.json"
+  assert_eq "$(ha_json_get "$TMP/j.json" t)" true
+  assert_eq "$(ha_json_get "$TMP/j.json" f)" false
+  assert_eq "$(ha_json_get "$TMP/j.json" z)" null
+  assert_eq "$(ha_json_get "$TMP/j.json" o)" '{"a":1}'
+  assert_eq "$(ha_json_get "$TMP/j.json" l)" '[1,2]'
+}
+test_ha_json_get_missing_key_exits_1() {
+  _ha_env
+  echo '{"a":1}' > "$TMP/j.json"
+  rc=0; out="$(ha_json_get "$TMP/j.json" nope 2>&1)" || rc=$?
+  assert_eq "$rc" 1; assert_eq "$out" ""
+  rc=0; out="$(ha_json_get "$TMP/absent.json" a 2>&1)" || rc=$?
+  assert_eq "$rc" 1; assert_eq "$out" ""
 }

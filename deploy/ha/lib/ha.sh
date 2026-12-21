@@ -60,13 +60,15 @@ ha_lock() {
 }
 
 ha_sql() {
-  docker exec -i "$DB_CONTAINER" mariadb -uroot -p"${DB_ROOT_PASSWORD:-}" -N -B -e "$1"
+  [ -n "${DB_ROOT_PASSWORD:-}" ] || { echo "ha: DB_ROOT_PASSWORD is not set" >&2; return 1; }
+  docker exec -i "$DB_CONTAINER" mariadb -uroot -p"$DB_ROOT_PASSWORD" -N -B -e "$1"
 }
 
 ha_peer_sql() {
+  [ -n "${HA_ADMIN_PASSWORD:-}" ] || { echo "ha: HA_ADMIN_PASSWORD is not set" >&2; return 1; }
   local host=172.21.0.1 port=3308
   [ "$HA_SITE" = vps ] && { host=172.30.0.1; port=3307; }
-  docker exec -i "$DB_CONTAINER" mariadb -h "$host" -P "$port" -uha_admin -p"${HA_ADMIN_PASSWORD:-}" \
+  docker exec -i "$DB_CONTAINER" mariadb -h "$host" -P "$port" -uha_admin -p"$HA_ADMIN_PASSWORD" \
     --connect-timeout=5 -N -B -e "$1"
 }
 
@@ -74,8 +76,12 @@ ha_compose() { docker compose --project-directory "$COMPOSE_DIR" "$@"; }
 
 ha_radmin() { docker exec "$RADIUS_CONTAINER" radmin -e "$1"; }
 
+# ha_json_get <file> <key>: top-level key as JSON-style scalar; missing key/unreadable file -> no output, exit 1.
 ha_json_get() {
   python3 -c 'import json,sys
-v=json.load(open(sys.argv[1]))[sys.argv[2]]
-print(v if not isinstance(v,(dict,list)) else json.dumps(v))' "$1" "$2"
+try:
+    v=json.load(open(sys.argv[1]))[sys.argv[2]]
+except Exception:
+    sys.exit(1)
+print(v if isinstance(v,str) else json.dumps(v,separators=(",",":")))' "$1" "$2" 2>/dev/null
 }
