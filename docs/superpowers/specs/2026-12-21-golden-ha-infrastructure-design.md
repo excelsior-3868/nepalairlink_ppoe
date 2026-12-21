@@ -1,7 +1,7 @@
 # Golden: Local primary + VPS secondary with automatic takeover
 
 Date: 2026-12-21
-Status: draft for approval (planning only; nothing implemented)
+Status: complete, awaiting final approval (planning only; nothing implemented)
 
 ## Why
 
@@ -373,14 +373,16 @@ disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool 
 - Expired-customer page served by whichever server is primary.
 - All Local-server state on `/data`.
 - reCAPTCHA off on the Local server until it has internet.
+- Rebuilding the shared `airlink-prod-freeradius` on the VPS (built from `/home/airlink_mera`) to add
+  the Golden buffered/direct site variants is **approved**, accepting a ~10–30 s RADIUS interruption
+  for Mera, Annapurna and Golden. Window: low traffic, 01:00–04:00 NPT (builder's call within that);
+  the change is committed in both repos.
 - Fail-back is manual but started from **Settings → High Availability** (with a **Take over now**
   button for planned VPS takeovers); a host agent carries it out, and the VPS is read-only during it.
 
 ## Open decisions (owner: user)
 
-1. Rebuilding the shared `airlink-prod-freeradius` on the VPS (built from `/home/airlink_mera`) to add
-   the two Golden site variants: brief RADIUS interruption for Mera, Annapurna and Golden. Approval
-   and time window needed; the change is kept in step in both repos.
+None. (Shared FreeRADIUS rebuild approved 2026-12-21, see Decided.)
 
 ## Left to the builder
 
