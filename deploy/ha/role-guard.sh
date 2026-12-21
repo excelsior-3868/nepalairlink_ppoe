@@ -47,6 +47,36 @@ set_role() { [ "$DRY" = 1 ] || ha_role_set "$1"; }
 enforce_primary() { read_only OFF; stack_up; }
 enforce_down()    { stack_stop; read_only ON; }
 
+# maybe_resync: Local fenced and MikroTik lists the VPS first (only caller). If the VPS database
+# answers on the 3308 forward, start resync-local.sh as its own transient unit (a child of this
+# oneshot unit would be killed when the guard exits). Sets cond for the alert dedupe.
+maybe_resync() {
+  if ! HA_PEER_TIMEOUT=5 ha_peer_sql "SELECT 1" >/dev/null 2>&1; then
+    ha_log "fenced; VPS database not reachable via the 3308 forward: no resync yet"
+    return 0
+  fi
+  if systemctl is-active --quiet golden-ha-resync; then
+    ha_log "fenced; resync already running"
+    return 0
+  fi
+  if [ "$DRY" = 1 ]; then ha_log "DRY: launch resync ($HA_HERE/resync-local.sh)"; return 0; fi
+  local launch
+  if [ -n "${HA_RESYNC_LAUNCH:-}" ]; then
+    read -r -a launch <<<"$HA_RESYNC_LAUNCH"
+  else
+    launch=(systemd-run --no-block --collect --unit=golden-ha-resync
+            "--setenv=HA_ENV=${HA_ENV:-/etc/golden-ha/ha.env}" "$HA_HERE/resync-local.sh")
+  fi
+  ha_log "fenced and the VPS answers: launching resync"
+  if ! "${launch[@]}"; then
+    cond="resync-launch-failed"
+    if [ "$(cat "$ALERT_STATE" 2>/dev/null)" != "$cond" ]; then
+      ha_alert crit "resync launch failed: Local stays fenced"
+      echo "$cond" > "$ALERT_STATE"
+    fi
+  fi
+}
+
 marker="$(ha_role_get)"
 
 if [ "$HA_SITE" = vps ]; then
@@ -105,6 +135,9 @@ case "$first:$marker" in
   vps:primary)
     enforce_down; set_role fenced; write_state fenced
     ha_alert crit "MikroTik lists the VPS first while Local was primary: fenced Local" ;;
+  vps:fenced)
+    enforce_down; write_state fenced
+    maybe_resync ;;
   *:primary)
     enforce_primary; write_state primary ;;
   *)

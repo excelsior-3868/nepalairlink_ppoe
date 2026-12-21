@@ -15,9 +15,25 @@ MT_URL=https://10.0.0.1
 MT_USER=ha
 MT_PASS=secret
 MT_PINNED_KEY=abc123
+HA_ADMIN_PASSWORD=adminpw
 EOT
   export HA_ENV="$TMP/ha.env"
   [ -n "$2" ] && echo "$2" > "$HA_DIR/role"
+  # systemctl/systemd-run stubs: the resync hook must never reach the real systemd from a test.
+  mkdir -p "$TMP/bin"
+  cat > "$TMP/bin/systemctl" <<EOT
+#!/usr/bin/env bash
+echo "systemctl \$*" >> "$TMP/order.log"
+if [ -f "$TMP/resync.active" ]; then echo active; exit 0; fi
+echo inactive; exit 3
+EOT
+  cat > "$TMP/bin/systemd-run" <<EOT
+#!/usr/bin/env bash
+echo "systemd-run \$*" >> "$TMP/launch.log"
+[ -f "$TMP/launch.rc" ] && exit "\$(cat $TMP/launch.rc)"
+exit 0
+EOT
+  chmod +x "$TMP/bin/systemctl" "$TMP/bin/systemd-run"
   case "$3" in
     local) echo "$_G_LOCAL_FIRST" > "$TMP/stub.curl.out" ;;
     vps)   echo "$_G_VPS_FIRST" > "$TMP/stub.curl.out" ;;
@@ -26,6 +42,7 @@ EOT
   # docker stub: every `exec -i` SQL read (desired_role) answers this.
   echo "${4:-NULL}" > "$TMP/stub.docker.out"
   use_stubs
+  export PATH="$TMP/bin:$PATH"
 }
 _guard_run() { bash "$GUARD" "$@" >"$TMP/guard.out" 2>&1; }
 _calls() { cat "$TMP/calls.log" 2>/dev/null || true; }
@@ -205,4 +222,77 @@ test_guard_read_only_failure_alerts_and_continues() {
 }
 test_guard_unit_has_start_timeout() {
   grep -q '^TimeoutStartSec=120' "$REPO_ROOT/deploy/ha/systemd/golden-role-guard.service"
+}
+
+# --- resync hook (Task 12). Local docker calls with marker fenced and the VPS first:
+#     1 compose stop, 2 read_only=ON, 3 node_state, 4 peer probe (SELECT 1 via 172.21.0.1:3308).
+_launches() { cat "$TMP/launch.log" 2>/dev/null || true; }
+test_guard_fenced_vps_first_peer_ok_launches_resync() {
+  _guard_env local fenced vps
+  _guard_run
+  assert_contains "$(_launches)" "systemd-run --no-block --collect --unit=golden-ha-resync"
+  assert_contains "$(_launches)" "$REPO_ROOT/deploy/ha/resync-local.sh"
+  assert_contains "$(cat "$TMP/order.log")" "systemctl is-active --quiet golden-ha-resync"
+  assert_contains "$(cat "$TMP/order.log")" "-h 172.21.0.1 -P 3308 -uha_admin"
+  assert_contains "$(cat "$TMP/docker.stdin")" "SELECT 1"
+  assert_eq "$(cat "$HA_DIR/role")" fenced
+  assert_not_contains "$(_calls)" "up -d"
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+}
+test_guard_resync_launch_overridable() {
+  _guard_env local fenced vps
+  printf '#!/usr/bin/env bash\necho "launch $*" >> "%s/custom.log"\n' "$TMP" > "$TMP/custom-launch"
+  chmod +x "$TMP/custom-launch"; export HA_RESYNC_LAUNCH="$TMP/custom-launch"
+  _guard_run
+  assert_contains "$(cat "$TMP/custom.log")" "launch"
+  assert_eq "$(_launches)" ""
+}
+test_guard_fenced_peer_down_no_resync() {
+  _guard_env local fenced vps
+  echo 1 > "$TMP/stub.docker.rc.4"
+  _guard_run
+  assert_eq "$(_launches)" ""
+  assert_eq "$(cat "$HA_DIR/role")" fenced
+  assert_not_contains "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" resync
+}
+test_guard_fenced_local_first_no_resync() {
+  _guard_env local fenced local NULL
+  _guard_run
+  assert_eq "$(_launches)" ""
+  assert_not_contains "$(cat "$TMP/order.log")" "-uha_admin"
+}
+test_guard_fenced_mikrotik_down_no_resync() {
+  _guard_env local fenced down
+  _guard_run
+  assert_eq "$(_launches)" ""
+  assert_not_contains "$(cat "$TMP/order.log")" "-uha_admin"
+}
+test_guard_resync_already_active_no_launch() {
+  _guard_env local fenced vps
+  touch "$TMP/resync.active"
+  _guard_run
+  assert_eq "$(_launches)" ""
+}
+test_guard_other_markers_with_vps_first_no_resync() {
+  for r in standby secondary resyncing; do
+    rm -rf "$TMP/ha" "$TMP/launch.log" "$TMP/docker.count"
+    _guard_env local "$r" vps
+    _guard_run
+    assert_eq "$(_launches)" ""
+  done
+}
+test_guard_resync_launch_failure_alert_deduped() {
+  _guard_env local fenced vps
+  echo 1 > "$TMP/launch.rc"
+  _guard_run; rm -f "$TMP/docker.count"; _guard_run
+  assert_eq "$(grep -c 'resync launch failed' "$HA_DIR/ha-alerts.log")" 1
+  rm -f "$TMP/launch.rc" "$TMP/docker.count"; _guard_run          # launch works: condition ends
+  echo 1 > "$TMP/launch.rc"; rm -f "$TMP/docker.count"; _guard_run
+  assert_eq "$(grep -c 'resync launch failed' "$HA_DIR/ha-alerts.log")" 2
+}
+test_guard_dry_run_does_not_launch_resync() {
+  _guard_env local fenced vps
+  _guard_run --dry-run
+  assert_eq "$(_launches)" ""
+  assert_contains "$(cat "$TMP/guard.out")" "DRY: launch resync"
 }
