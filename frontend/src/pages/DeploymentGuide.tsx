@@ -107,7 +107,7 @@ export default function DeploymentGuide() {
         <Flow />
         <ul className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" />Image layers: app, nms, web, freeradius, mariadb, docker-proxy</li>
-          <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker-compose.local.yml</C> + <C>docker-compose.nexus.yml</C></li>
+          <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker-compose.yml</C> + <C>docker-compose.override.yml</C> (renamed from <C>.local</C> / <C>.nexus</C>, so plain <C>docker compose</C> works there)</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker/mariadb/initdb.local/</C> (first-boot schema)</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>.env</C> (secrets) and <C>vpn/olt.ovpn</C>, copied once by hand</li>
         </ul>
@@ -184,12 +184,10 @@ sudo deploy/export-golden-state.sh /root/export
 scp /root/export/golden-state-*/airlink_golden.sql.gz golden-local:/data/golden_billing/`}</Code>
         <Code>{`# on the Local server
 cd /data/golden_billing
-export REGISTRY=127.0.0.1:5000 TAG=$(cat .deployed_tag)
-C="docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml"
-$C stop app nms web
+docker compose stop app nms web
 gunzip -c airlink_golden.sql.gz | docker exec -i airlink-mariadb-golden \\
   sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" airlink_golden'
-$C up -d --no-build`}</Code>
+docker compose up -d --no-build --pull never`}</Code>
         <p>
           The NAS list (<C>clients-golden.conf</C>) is stored in a Docker volume, not in the database. Copy it from the same export
           into the <C>radius_shared</C> volume, or add the routers again under NAS / Routers.
@@ -198,6 +196,11 @@ $C up -d --no-build`}</Code>
 
       <Section n={6} icon={<RotateCcw size={18} />} title="Updates and rollback">
         <p>To update, commit the change and run <C>deploy/ship-images.sh</C> again. The database volume is kept.</p>
+        <p>To see what is running on the Local server (<C>REGISTRY</C> and <C>TAG</C> are kept in its <C>.env</C>):</p>
+        <Code>{`cd /data/golden_billing
+cat .deployed_tag          # git commit that is live
+docker compose ps
+docker compose logs -f app`}</Code>
         <p>
           To roll back, use the previous tag. The script prints that tag after every deploy.
           Every tag stays in the Local registry, so a rollback sends nothing over the VPN:

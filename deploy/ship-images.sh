@@ -100,10 +100,15 @@ else
 fi
 
 step "5/7 Copy compose files"
+# On the Local server they become docker-compose.yml + docker-compose.override.yml,
+# the two names `docker compose` reads by itself, so plain `docker compose ps`,
+# `logs`, `restart` work there with no -f flags.
 run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
-  docker-compose.local.yml docker-compose.nexus.yml "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/"
+  docker-compose.local.yml "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker-compose.yml"
 run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
-  docker/mariadb/initdb.local "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker/mariadb/"
+  docker-compose.nexus.yml "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker-compose.override.yml"
+run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
+  --chmod=Da+rx,Fa+r docker/mariadb/initdb.local "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker/mariadb/"
 
 step "6/7 Pull from the Local registry and start"
 PROFILE=""; [ "$JOBS" = 1 ] && PROFILE="--profile jobs"
@@ -113,21 +118,25 @@ done
 rsh "set -e; cd '$LOCAL_DIR'
   [ -f .env ] || { echo 'No .env in $LOCAL_DIR: copy it there first (see the Deployment Guide)' >&2; exit 1; }
   $RETAG
-  export REGISTRY='$REMOTE_REG' TAG='$TAG'
-  $COMPOSE $PROFILE pull -q ${SERVICES[*]}
-  $COMPOSE $PROFILE up -d --no-build --pull never --remove-orphans"
+  rm -f docker-compose.local.yml docker-compose.nexus.yml
+  # Pin the running tag in .env so manual docker compose commands use it too.
+  sed -i -E '/^(REGISTRY|TAG)=/d' .env
+  printf 'REGISTRY=%s\\nTAG=%s\\n' '$REMOTE_REG' '$TAG' >> .env
+  docker compose $PROFILE pull -q ${SERVICES[*]}
+  docker compose $PROFILE up -d --no-build --pull never --remove-orphans"
 
 step "7/7 Wait for the app to be healthy"
 if [ "$DRY" = 1 ]; then echo "+ (poll airlink-backend-golden health)"; exit 0; fi
-for _ in $(seq 1 40); do
+for _ in $(seq 1 120); do
   s=$("${SSH[@]}" "docker inspect -f '{{.State.Health.Status}}' airlink-backend-golden 2>/dev/null" || true)
   if [ "$s" = healthy ]; then
     PREV=$("${SSH[@]}" "cat '$LOCAL_DIR/.deployed_tag' 2>/dev/null || echo none")
     "${SSH[@]}" "echo '$TAG' > '$LOCAL_DIR/.deployed_tag'"
-    echo "Deployed $TAG (previous: $PREV). Roll back with: deploy/ship-images.sh --tag $PREV"
+    if [ "$PREV" = none ] || [ "$PREV" = "$TAG" ]; then echo "Deployed $TAG."
+    else echo "Deployed $TAG (previous: $PREV). Roll back with: deploy/ship-images.sh --tag $PREV"; fi
     exit 0
   fi
   sleep 5
 done
-echo "App not healthy after 200s. On the Local server: cd $LOCAL_DIR && docker logs airlink-backend-golden" >&2
+echo "App not healthy after 10 minutes. On the Local server: cd $LOCAL_DIR && docker logs airlink-backend-golden" >&2
 exit 1

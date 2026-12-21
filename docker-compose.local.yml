@@ -120,7 +120,9 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
-      start_period: 90s
+      # A fresh database runs every migration before php-fpm listens: over 4
+      # minutes on the Local server. Failures inside this window don't count.
+      start_period: 600s
 
   nms:
     build:
@@ -153,6 +155,11 @@ services:
       - default
     depends_on:
       golden-mariadb:
+        condition: service_healthy
+      # NMS migrations join Laravel tables (users, pppoe_customers). On a fresh
+      # database they must wait until the app has finished migrating, or 011
+      # half-applies and then fails forever with "Duplicate column".
+      app:
         condition: service_healthy
 
   web:
@@ -221,6 +228,10 @@ networks:
     ipam:
       config:
         - subnet: 172.21.0.0/16
+          # Dynamic addresses come only from the upper half, so no container
+          # that starts first (e.g. docker-proxy) can take golden-mariadb's
+          # fixed 172.21.0.2 and fail the stack with "Address already in use".
+          ip_range: 172.21.128.0/17
   # Fixed subnet: the `golden_docker` client in clients-golden.conf matches 172.30.0.0/16.
   golden_link:
     name: airlink_golden_local_net
