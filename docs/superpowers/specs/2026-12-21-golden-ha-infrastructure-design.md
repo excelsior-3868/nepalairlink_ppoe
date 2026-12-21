@@ -53,7 +53,8 @@ Golden during a takeover on top of Mera and Annapurna (section 10).
 
 ## Non-goals
 
-- Automatic **fail-back** to the Local server (manual and planned, to avoid flapping).
+- Automatic **fail-back** to the Local server. Re-syncing the returned Local server from the VPS is
+  automatic (6b); only the switch back is manual and planned (6c), to avoid flapping.
 - Changing Mera or Annapurna behaviour (the shared FreeRADIUS is touched only for Golden's virtual
   server; see open decision 1).
 - Zero data loss for staff edits made in the last seconds before a crash (replication is async).
@@ -230,14 +231,36 @@ A dedicated RouterOS user group `golden-ha` with only `api`, `read`, `write` on 
 `169.58.174.21` and `172.16.17.17`. First automated write to the router: every change is logged and
 the config is exported before each takeover.
 
-### 6b. Planned fail-back (manual)
+### 6b. Automatic re-sync of a fenced Local server (from the VPS database)
 
-1. Confirm the Local server is fenced and healthy.
-2. Freeze window (low traffic). Re-seed Local MariaDB from the VPS (dump over the tunnel), start
-   replication VPS → Local.
-3. When caught up: stop staff UI on the VPS, wait for lag 0, swap roles (Local `read_only=OFF`, VPS
-   back to replica of Local, `golden` site back to buffered mode), move the Local entry back to the
-   top of `/radius`, flip the DNS entries back, start the Local stack (guard now sees Local first).
+When the Local server comes back after a takeover its database is behind in two ways: it misses
+everything written on the VPS since the takeover, and it may hold a few seconds of writes the VPS
+never received (committed just before the crash, not yet replicated). Because of that extra tail the
+two GTID histories differ, so it cannot simply start replicating from the VPS.
+
+As soon as the role guard has fenced the Local server **and** the tunnel is up, `golden-resync.sh`
+on the Local server runs automatically (the Local server stays read-only throughout, so this is safe):
+
+1. **Rescue the lost tail.** Read the GTID position the VPS took over from (recorded by
+   `promote-vps.sh` on the VPS) and the Local `gtid_binlog_pos`; extract the Local-only transactions
+   with `mariadb-binlog` into `/data/backups/golden/orphaned-<timestamp>.sql` and alert a human to
+   review it (typically a recharge or a customer edit; accounting is resent by the MikroTik).
+2. **Re-seed from the VPS database.** Dump `airlink_golden` on the VPS
+   (`--single-transaction --gtid`), stream it through the tunnel, restore into the Local MariaDB
+   (`role=resyncing` in the marker while this runs).
+3. **Replicate VPS → Local.** Start GTID replication with the VPS as source. The Local server is now a
+   current read-only standby of the VPS (`role=standby`), so a VPS failure in this period is covered.
+
+Only the switch back is manual (6c), to avoid flapping.
+
+### 6c. Planned fail-back to the Local server (manual)
+
+1. Confirm `role=standby` and replication lag 0.
+2. Short window (low traffic): stop staff UI and jobs on the VPS, wait for lag 0.
+3. Swap roles: Local `read_only=OFF` and replication stopped; VPS becomes a replica of Local again and
+   its `golden` site goes back to buffered mode.
+4. MikroTik: Local entry back to the top of `/radius`, DNS entries back to `172.16.17.17`.
+5. Start the Local stack (the role guard now sees Local first and writes `role=primary`).
 
 ### 7. Backups
 
@@ -266,7 +289,8 @@ the config is exported before each takeover.
 7. Re-seed the VPS database from a fresh Local dump and start replication; enable `golden-ha-watch`.
 8. Drills, in order: (a) stop FreeRADIUS on Local 10 min: logins via VPS, buffer fills and drains;
    (b) cut the tunnel only: no takeover; (c) power off the Local server: takeover within ~4 min,
-   staff UI and expired page work from the VPS; power Local back on: it fences itself;
+   staff UI and expired page work from the VPS; power Local back on: it fences itself, saves any
+   orphaned writes, re-syncs from the VPS and becomes its standby;
    (d) planned fail-back.
 
 ### 10. VPS capacity
