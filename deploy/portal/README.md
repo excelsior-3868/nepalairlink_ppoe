@@ -4,7 +4,7 @@
 server block for `golden-disabled.nepalairlink.com`), so it runs wherever `web` runs. It talks
 FastCGI to `app` directly and sets `X-Portal-Secret/Peer/XFF` itself; client request headers are not
 passed on that location. `PORTAL_SECRET` (same value Laravel reads) is passed to `web` as an env var;
-empty means the portal answers 503. While `/ha/maintenance` exists the portal also answers 503.
+empty means the portal answers 503. `PORTAL_SECRET` must be alphanumeric (e.g. `openssl rand -hex 32`): `"`, `\`, `$` or `;` break the rendered nginx config. While `/ha/maintenance` exists the portal also answers 503.
 The host vhost file below (`golden-disabled.nepalairlink.com.conf`) and its secret include stay in
 place until the runbook's clean-up step; they are the legacy path and no longer needed once DNS /
 port 80 reach the web container.

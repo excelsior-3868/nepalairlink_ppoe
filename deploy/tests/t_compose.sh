@@ -28,6 +28,23 @@ test_compose_nms_vpn_gated() {
   assert_contains "$(docker compose -f "$COMPOSE" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config)" /vpn/olt.ovpn
 }
 
+test_compose_local_app_has_portal_env() {
+  _dummy_env
+  printf '%s\n' PORTAL_SECRET=abc123 PORTAL_TRUSTED_PEERS=1.2.3.4 PORTAL_CLIENT_CIDRS=10.9.0.0/16 \
+    "PORTAL_COMPANY_NAME=Acme" >> "$TMP/.env"
+  docker compose -f "$COMPOSE" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" \
+    config --format json | python3 -c '
+import json, sys
+svc = json.load(sys.stdin)["services"]
+want = {"PORTAL_SECRET": "abc123", "PORTAL_TRUSTED_PEERS": "1.2.3.4",
+        "PORTAL_CLIENT_CIDRS": "10.9.0.0/16", "PORTAL_COMPANY_NAME": "Acme"}
+for k, v in want.items():
+    got = svc["app"]["environment"].get(k)
+    assert got == v, "app %s: %r" % (k, got)
+assert svc["web"]["environment"].get("PORTAL_SECRET") == "abc123", "web PORTAL_SECRET"
+'
+}
+
 test_compose_default_network_pinned_for_cron_scripts() {
   out="$(_cfg config)"
   assert_contains "$out" 172.21.0.0/16; assert_contains "$out" 172.21.0.2
