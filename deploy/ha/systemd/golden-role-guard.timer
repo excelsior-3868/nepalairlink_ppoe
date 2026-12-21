@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Golden HA role guard every minute
+
+[Timer]
+OnBootSec=20s
+OnUnitActiveSec=60s
+
+[Install]
+WantedBy=timers.target

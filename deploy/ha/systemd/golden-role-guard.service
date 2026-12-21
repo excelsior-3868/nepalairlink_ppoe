@@ -1,0 +1,7 @@
+[Unit]
+Description=Golden HA role guard
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/golden-ha/deploy/ha/role-guard.sh
