@@ -143,5 +143,44 @@ EOF_ENV
   has "$st" "Master_SSL_Allowed: Yes" "Master_SSL_Allowed"
   has "$st" "Slave_IO_Running: Yes" "IO thread"; has "$st" "Slave_SQL_Running: Yes" "SQL thread"
   # repl_golden is REQUIRE SSL, so a running IO thread proves the link is TLS.
+
+  echo "== orphaned writes and resync (resync-local.sh on the old primary, peer = promoted replica)"
+  [ -f "$ITEST_DIR/deploy/ha/resync-local.sh" ] || fail "PHASE=full requires deploy/ha/resync-local.sh"
+  # The link drops: replication stops, the old primary keeps taking 3 writes the replica never sees.
+  q "$REP" "stop slave"
+  for v in 11 12 13; do q "$PRI" "use airlink_golden; insert into itest_r values ($v)"; done
+  # Takeover on the replica, as promote-vps.sh does it (no MikroTik/compose here).
+  q "$REP" "set session sql_log_bin=0; insert into golden_ha.takeovers (gtid_slave_pos, gtid_binlog_pos, reason) values (@@gtid_slave_pos, @@gtid_binlog_pos, 'itest')"
+  q "$REP" "reset slave all; set global read_only=0"
+  tk="$(q "$REP" 'select gtid_slave_pos from golden_ha.takeovers order by id desc limit 1')"
+  lp="$(q "$PRI" 'select @@gtid_binlog_pos')"
+  echo "     takeover position $tk, old primary at $lp"
+  # The new primary takes a write of its own; the old primary is fenced.
+  q "$REP" "use airlink_golden; insert into itest_r values (20)"
+  q "$PRI" "set global read_only=1"
+  HA_L="$(mktemp -d "$ITEST_DIR/ha-local.XXXXXX")"
+  trap 'rm -rf "$HA_TMP" "$HA_L"; cleanup' EXIT
+  sed -e "s|^HA_SITE=.*|HA_SITE=local|" -e "s|^HA_DIR=.*|HA_DIR=$HA_L|" -e "s|^DB_CONTAINER=.*|DB_CONTAINER=$PRI|" \
+      -e "s|^PEER_DB_HOST=.*|PEER_DB_HOST=$REP|" "$HA_TMP/ha.env" > "$HA_L/ha.env"
+  echo "BACKUP_DIR=$HA_L/backups" >> "$HA_L/ha.env"
+  echo fenced > "$HA_L/role"
+  HA_ENV="$HA_L/ha.env" bash "$ITEST_DIR/deploy/ha/resync-local.sh"
+  f="$(ls "$HA_L"/backups/orphaned-*.sql)"
+  eq "$(stat -c %a "$f")" 600 "orphan file mode"
+  eq "$(grep -c '^### INSERT INTO `airlink_golden`.`itest_r`' "$f")" 3 "orphan file: 3 inserts"
+  eq "$(grep -cE '^### (INSERT|UPDATE|DELETE)' "$f")" 3 "orphan file: no other row events"
+  eq "$(grep -E '^###   @1=' "$f" | tr '\n' ' ')" "###   @1=11 ###   @1=12 ###   @1=13 " "orphan file: exactly rows 11 12 13"
+  eq "$(q "$REP" "select count(*) from golden_ha.orphans where name='$(basename "$f")'")" 1 "orphan row on the new primary"
+  eq "$(q "$REP" "select sha2(content,256) from golden_ha.orphans")" "$(sha256sum < "$f" | cut -d' ' -f1)" "orphan row content = file"
+  has "$(cat "$HA_L/ha-alerts.log")" "orphaned writes saved: $(basename "$f")" "crit alert names the file"
+  eq "$(cat "$HA_L/role")" standby "old primary role"
+  st="$(docker exec -i "$PRI" mariadb -h127.0.0.1 -uroot -p"$ROOT_PW" -e 'show slave status\G')"
+  has "$st" "Slave_IO_Running: Yes" "old primary IO thread"; has "$st" "Slave_SQL_Running: Yes" "old primary SQL thread"
+  has "$st" "Seconds_Behind_Master: 0" "old primary lag 0"
+  eq "$(q "$PRI" 'select group_concat(i order by i) from airlink_golden.itest_r')" "1,20" "old primary data = new primary data (orphans gone)"
+  q "$REP" "use airlink_golden; insert into itest_r values (21)"
+  for _ in $(seq 1 5); do [ "$(q "$PRI" 'select count(*) from airlink_golden.itest_r where i=21')" = 1 ] && break; sleep 1; done
+  eq "$(q "$PRI" 'select count(*) from airlink_golden.itest_r where i=21')" 1 "new write replicated to the old primary"
+  eq "$(q "$PRI" 'select @@read_only')" 1 "old primary still read_only"
 fi
 echo "ALL OK"
