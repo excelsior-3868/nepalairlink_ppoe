@@ -1,0 +1,304 @@
+# Golden: Local primary + VPS secondary with automatic takeover
+
+Date: 2026-12-21
+Status: draft for approval (planning only; nothing implemented)
+
+## Why
+
+Golden is moving into production on the on-prem **Local server** (`172.16.17.17`) and must carry about
+**5,000 PPPoE customers**. Everything runs from the Local server. The current live VPS
+(`169.58.174.21`, which also hosts the Mera and Annapurna tenants and the shared FreeRADIUS) becomes
+the **secondary**: when the Local server is down, the VPS takes over **everything** automatically
+(customer logins, billing UI, jobs, NMS, expired-customer page) so customers stay online and staff
+keep working.
+
+Everything on the Local server lives on its `/data` partition, which was provisioned for this purpose.
+
+## Measured starting point (2026-12-21)
+
+| | Today (VPS) | At 5,000 customers (×4.4) |
+|---|---|---|
+| PPPoE customers | 1,138 (1,094 active) | 5,000 |
+| Open RADIUS sessions | 1,037 | ~4,500 |
+| New sessions / day | ~3,600 | ~16,000 |
+| Accounting interim | 300 s | 300 s → ~15 Interim-Updates/s |
+| `radacct` rows | 274k since 2026-10-06 | ~6M / year |
+| Database size | 479 MB | +2–3 GB / year |
+| FreeRADIUS logs | 11 GB (unrotated) | ~50 GB / year if unrotated |
+| NAS | 1 MikroTik CCR2116 (`182.93.80.178`, also `111.119.46.2`) | same |
+| OLTs / ONTs | 6 / 3,848 | grows with customers |
+| Hotspot vouchers | 0 (`pppoe_only = 1`) | PPPoE only |
+
+| Server | CPU | RAM | Disk | Internet |
+|---|---|---|---|---|
+| Local `172.16.17.17` (Ubuntu 26.04) | 4 | 22 GB | 98 GB root, **688 GB `/data`** | none; outbound to the VPS to be opened (section 0) |
+| VPS `169.58.174.21` (shared, 3 tenants) | 4 | 7.8 GB (6.1 used) | 96 GB, 79% used | yes |
+
+| Path | Measured |
+|---|---|
+| VPS → Golden MikroTik, internet | ~210 ms, steady (177–235) |
+| VPS → Local via `goldenhub` VPN | ~434 ms avg, spikes to 870 ms, ~88 KB/s account limit |
+
+The Local server is comfortably sized for 5,000 customers. **The VPS is not**: it must run all of
+Golden during a takeover on top of Mera and Annapurna (section 10).
+
+## Goals
+
+- When the Local server fails, customer logins continue within seconds and the VPS takes over the
+  whole Golden service within minutes, with **no human action**.
+- No accounting lost across an outage or a takeover.
+- Exactly one writable Golden database at any moment; never two primaries.
+- All Local-server state on `/data`; nightly backups kept off the box.
+- Return to the Local server is a planned, tested procedure.
+
+## Non-goals
+
+- Automatic **fail-back** to the Local server (manual and planned, to avoid flapping).
+- Changing Mera or Annapurna behaviour (the shared FreeRADIUS is touched only for Golden's virtual
+  server; see open decision 1).
+- Zero data loss for staff edits made in the last seconds before a crash (replication is async).
+
+## Anti-goals (failure even if it "works")
+
+- Two Golden databases accepting writes at once (split brain), including the Local server coming back
+  by itself after a takeover.
+- Queue/scheduler jobs running on both servers (double charges, double router actions).
+- A second OLT OpenVPN session with the shared certificate knocking the other one off.
+- The VPS taking over because only the link between the servers failed.
+- Anything that makes the VPS default route, Mera or Annapurna depend on the Local server.
+
+## Approaches considered
+
+**A. One-way replication + buffered accounting + automatic promotion refereed by the MikroTik
+(chosen).** The Local server holds the only writable database; the VPS keeps a read-only replica.
+Customer logins fail over at the MikroTik. If the Local server is really down (confirmed by the
+MikroTik, which sits next to it on the LAN), the VPS promotes itself and starts every Golden service.
+Chosen because a dropped link only delays replication and never creates conflicting data, and the
+MikroTik can tell "Local down" from "link down", which the two servers cannot do alone.
+
+**B. Two-way (master-master) replication.** Both sides writable. Rejected: a link drop while both take
+writes produces divergent data with no automatic repair.
+
+**C. Galera / synchronous cluster.** Rejected: needs a third node and every write would wait for the
+~210 ms round trip.
+
+**Semi-synchronous replication** (every write confirmed by the VPS before commit) was considered on
+top of A and **not adopted**: +~210 ms on every accounting record and staff save, and it falls back to
+async exactly when the link is unhealthy. It remains a configuration switch if a faster link appears.
+
+## Design
+
+### 0. Network path between the servers
+
+The Local server is private behind the Golden site router and has no internet. The site network will
+allow the **Local server outbound to the VPS (`169.58.174.21`)**, at least TCP 22.
+
+- The Local server keeps one persistent SSH connection to the VPS (`autossh` systemd unit, restarts on
+  drop) as VPS user `golden-link`: key-only, no shell, `restrict`, `permitlisten` limited to the
+  forwards below, accepted by the VPS sshd only from the Golden site's public egress IP.
+- Reverse forwards, bound to the VPS loopback only:
+  - `127.0.0.1:3307` → Local MariaDB `3306` (replication; the secondary's accounting replay)
+  - `127.0.0.1:2223` → Local sshd `22` (deploys: `ship-images.sh` targets this instead of the VPN)
+- Replication also uses TLS and its own user inside the tunnel.
+- The `goldenhub` OpenVPN stays configured on the VPS as a fallback admin path only.
+- If the tunnel is down: replication pauses and catches up; buffered accounting waits; RADIUS is
+  unaffected (the MikroTik reaches both servers itself). The tunnel being down alone **never**
+  triggers a takeover (section 6).
+
+### 1. Local server storage (`/data`)
+
+- Docker `data-root` → `/data/docker` (`/etc/docker/daemon.json`): images, containers and **all named
+  volumes (MariaDB, RADIUS logs, registry)** on `/data`. Done once with the stack stopped.
+- `/data/golden_billing/` compose files, `.env`, `registry/`, `role` marker (section 6);
+  `/data/backups/golden/` nightly dumps.
+- Docker log driver `local` with caps (`max-size 50m`, `max-file 5`).
+
+### 2. Roles
+
+| Component | Local (normal: primary) | VPS (normal: secondary) | VPS after takeover |
+|---|---|---|---|
+| MariaDB `airlink_golden` | read-write, binlog, `server_id=10` | read-only replica, `server_id=20` | read-write |
+| FreeRADIUS (Golden) | own container, direct SQL | shared `airlink-prod-freeradius`, `golden` site in buffered mode (section 5) | `golden` site in direct mode |
+| app / web (staff UI, expired page) | running | stopped | running |
+| queue / scheduler | running | stopped | running |
+| NMS + OLT tunnel | running | stopped | running |
+| Host crons (CPE correlate, ONT optical) | enabled | disabled | enabled |
+
+### 3. Database replication (Local → VPS)
+
+- Primary: `log_bin`, `binlog_format=ROW`, `server_id=10`, GTID, `gtid_strict_mode=ON`,
+  `sync_binlog=1`, binlogs kept 7 days (catch-up headroom).
+- Replica: `server_id=20`, `read_only=ON`, `replicate_do_db=airlink_golden`,
+  `MASTER_HOST=127.0.0.1, MASTER_PORT=3307, MASTER_USE_GTID=slave_pos, MASTER_SSL=1`,
+  `slave_compressed_protocol=1`. Also keeps its own binlog (`log_slave_updates`) so it can become
+  primary with a consistent GTID history.
+- Users: `repl_golden` (`REPLICATION SLAVE` only). The app user `airlink` has no `SUPER`/
+  `READ_ONLY ADMIN` (verified), so `read_only` really blocks it on the replica.
+- MariaDB on the Local server is never published on the LAN or internet.
+- ~10 KB/s of change stream at 5,000 customers.
+- Monitor (every minute on the VPS): IO/SQL threads running, `Seconds_Behind_Master`; alert after
+  5 minutes of lag or a stopped thread.
+
+### 4. RADIUS on the Golden MikroTik
+
+```
+/radius
+add service=ppp address=172.16.17.17  secret=<local-secret> src-address=<router LAN IP, e.g. 172.16.17.1> \
+    timeout=1500ms comment="Golden PRIMARY - Local server"
+add service=ppp address=169.58.174.21 secret=<vps-secret> \
+    timeout=1500ms comment="Golden SECONDARY - VPS"
+/ppp aaa set use-radius=yes accounting=yes interim-update=5m
+/radius incoming set accept=yes port=3799
+```
+
+- Order = priority: RouterOS asks the first entry and moves to the next on timeout. With
+  `timeout=1500ms` a dead primary costs a 1.5 s delay per login, not a failed login.
+- Each FreeRADIUS lists the MikroTik's source address for that path as a client with
+  `virtual_server = golden` and the matching secret (Local: the LAN address; VPS: the public ones,
+  already configured).
+- `/radius incoming` lets either server send Disconnect/CoA (expiry, recharge).
+- The **order of these two entries is the record of who is primary**; only the takeover (section 6)
+  and the planned fail-back change it.
+
+### 4a. "Account disabled" page (expired customers)
+
+Served from whichever server is primary. Today: subscriber → MikroTik web proxy →
+`http://golden-disabled.nepalairlink.com/expired` → host nginx on the VPS (adds `X-Portal-Secret`) →
+Golden web → Laravel `ExpiredPortalController`. Plain HTTP, so no certificate is needed.
+
+- The vhost moves into the `web` container's nginx config (a `server_name
+  golden-disabled.nepalairlink.com` block setting the secret header from the container environment),
+  so it ships with every deploy and runs wherever `web` runs.
+- MikroTik static DNS `golden-disabled.nepalairlink.com` → primary (`172.16.17.17` normally,
+  `169.58.174.21` after takeover). Walled-garden proxy/forward rules allow both servers on port 80.
+- `PORTAL_TRUSTED_PEERS`: Local adds the MikroTik's LAN address; VPS keeps the public ones.
+- Export the MikroTik config before and after each change (`deploy/portal/backups/`).
+
+### 5. Golden on the shared FreeRADIUS (VPS)
+
+Two generated variants of the `golden` virtual server (both from `sites-enabled/default` via
+`gen-tenant-site.sh`, so policy never drifts):
+
+**Buffered mode (VPS is secondary):**
+- `authorize`/`authenticate`: from the replica via `sql_golden`, unchanged.
+- `accounting`: write to `detail` under `/var/log/freeradius/radacct/golden-buffer/`; a `detail`
+  listener replays it through `sql_golden_primary` → `127.0.0.1:3307` (the Local primary). While the
+  primary is unreachable the listener retries; packets stay in the file.
+- Writes the shared policy makes during auth are removed in this variant: `UPDATE pppoe_customers
+  SET mac_address` (refreshed at the next login on the primary) and the voucher updates (Golden has
+  no vouchers). `radpostauth` inserts are skipped.
+- Accepted: during an outage the VPS can't see sessions it started itself until they are replayed,
+  so Simultaneous-Use and quota checks are blind to them for the outage.
+
+**Direct mode (VPS is primary after takeover):** same as the Local server's site: auth and
+accounting straight to the now-writable local database. Switching modes = pointing the
+`sites-enabled/golden` link at the other variant and `radmin`/HUP, no container rebuild.
+
+### 6. Automatic takeover (MikroTik as referee)
+
+`golden-ha-watch` on the VPS (systemd timer, every 30 s):
+
+1. Probe the Local server through the tunnel (MariaDB on `127.0.0.1:3307` and app health).
+2. If that fails, ask the MikroTik over its API (restricted user, section 6a): run a ping /
+   TCP check from the router to `172.16.17.17` (MariaDB container port is internal, so check
+   `:80` and `:1812/udp` via netwatch status).
+3. Decision:
+   - Local reachable through the tunnel → healthy, do nothing.
+   - Tunnel down, **MikroTik sees Local** → only the link failed: alert, do nothing.
+   - MikroTik **unreachable** → whole site down (customers offline anyway): alert, do nothing.
+   - Tunnel down **and** MikroTik confirms Local unreachable for **3 consecutive minutes** → take over.
+4. Takeover (idempotent script `promote-vps.sh`, also runnable by hand):
+   1. Drain the accounting buffer into the replica's own database once replication is stopped
+      (`STOP SLAVE; RESET SLAVE ALL`, then `read_only=OFF`).
+   2. Switch the `golden` site to direct mode.
+   3. Start Golden app, web, queue, scheduler, NMS (with `olt.ovpn`) on the VPS; enable host crons.
+   4. On the MikroTik: move the VPS entry to the top of `/radius`; set the two static DNS entries
+      (`golden-disabled…` and the staff billing hostname) to `169.58.174.21`.
+   5. Alert: "Golden is now running on the VPS".
+5. **Fencing the Local server.** Its stack is started by `golden-role-guard.service` instead of plain
+   `restart: unless-stopped` for app/web/queue/scheduler/NMS/FreeRADIUS. On boot (and every minute)
+   the guard reads `/radius` order from the MikroTik on the LAN:
+   - Local first → it is primary: start/keep everything, write `role=primary` to `/data/golden_billing/role`.
+   - VPS first → it was replaced: stop app/jobs/NMS/FreeRADIUS, set MariaDB `read_only=ON`, write
+     `role=fenced`, alert. It never takes writes again until the planned fail-back.
+   - MikroTik unreachable → keep the last known role from the marker; never promote itself.
+
+### 6a. MikroTik access for automation
+
+A dedicated RouterOS user group `golden-ha` with only `api`, `read`, `write` on `/radius` and
+`/ip dns static` (enforced by a policy script/allow-list, no other menus), login allowed only from
+`169.58.174.21` and `172.16.17.17`. First automated write to the router: every change is logged and
+the config is exported before each takeover.
+
+### 6b. Planned fail-back (manual)
+
+1. Confirm the Local server is fenced and healthy.
+2. Freeze window (low traffic). Re-seed Local MariaDB from the VPS (dump over the tunnel), start
+   replication VPS → Local.
+3. When caught up: stop staff UI on the VPS, wait for lag 0, swap roles (Local `read_only=OFF`, VPS
+   back to replica of Local, `golden` site back to buffered mode), move the Local entry back to the
+   top of `/radius`, flip the DNS entries back, start the Local stack (guard now sees Local first).
+
+### 7. Backups
+
+- Local: nightly `mariadb-dump --single-transaction` → `/data/backups/golden/`, 14 days
+  (`deploy/backup-golden-db.sh`).
+- Off-site: the VPS dumps **from the replica** nightly and uploads to Google Drive as today
+  (`backup-tenant-db.sh golden`); the Local server has no internet.
+
+### 8. Logs and growth
+
+- FreeRADIUS `radius.log` and `detail`: logrotate daily, compressed, 30 days (both servers).
+- `radacct`: schedule the existing archive/rollup monthly on the primary.
+- `radpostauth`, `metrics`: 90-day retention job on the primary.
+
+### 9. Migration from today's live to this design (lossless)
+
+1. Network: outbound Local → VPS opened; tunnel (section 0) up.
+2. Move Docker root on the Local server to `/data` (it holds no real data yet).
+3. VPS RAM/disk upgrade done (section 10).
+4. Freeze window (night): stop Golden queue/scheduler/NMS and staff UI on the VPS; switch the VPS
+   `golden` site to buffered mode **pointing at the Local server** first, so no accounting is written
+   to the VPS database from here on.
+5. Dump live `airlink_golden` + `clients-golden.conf`, restore on the Local server, start the Local
+   stack (role guard + jobs); buffered accounting drains into it.
+6. MikroTik: Local first in `/radius`, VPS second; DNS entries → Local.
+7. Re-seed the VPS database from a fresh Local dump and start replication; enable `golden-ha-watch`.
+8. Drills, in order: (a) stop FreeRADIUS on Local 10 min: logins via VPS, buffer fills and drains;
+   (b) cut the tunnel only: no takeover; (c) power off the Local server: takeover within ~4 min,
+   staff UI and expired page work from the VPS; power Local back on: it fences itself;
+   (d) planned fail-back.
+
+### 10. VPS capacity
+
+During a takeover the VPS runs all of Golden (≈5,000 customers) next to Mera and Annapurna. Today it
+has 7.8 GB RAM with 6.1 GB used and a 79%-full disk. Before go-live: **upgrade to ~16 GB RAM and add
+disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool for Golden at about
+2 GB.
+
+## Decided (2026-12-21)
+
+- Everything runs on the Local server; when it is down **the VPS takes over everything automatically**.
+- The Golden MikroTik is the referee for takeover and the record of who is primary.
+- One-way async replication; semi-sync not adopted.
+- Path between servers: Local outbound to the VPS, reverse SSH tunnel; VPN as fallback only.
+- MikroTik `/radius`: Local primary, VPS secondary, 1.5 s timeout.
+- Expired-customer page served by whichever server is primary.
+- All Local-server state on `/data`.
+- reCAPTCHA off on the Local server until it has internet.
+
+## Open decisions (owner: user)
+
+1. Rebuilding the shared `airlink-prod-freeradius` on the VPS (built from `/home/airlink_mera`) to add
+   the two Golden site variants: brief RADIUS interruption for Mera, Annapurna and Golden. Approval
+   and time window needed; the change is kept in step in both repos.
+
+## Left to the builder
+
+- Exact MariaDB config drop-ins and compose mounts on each server.
+- The FreeRADIUS buffered/direct site variants and `sql_golden_primary`.
+- Host firewall rules on the Local server (1812/1813 from the MikroTik LAN address; 80 from the
+  LAN/walled garden).
+- Alert channel for `golden-ha-watch`, the replication monitor and the role guard.
+- Whether the NMS on the Local server reaches the OLTs on the LAN (`172.16.16.0/24`) or needs `olt.ovpn`.
+- The staff billing hostname to put in MikroTik DNS.
