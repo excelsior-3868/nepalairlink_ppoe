@@ -36,7 +36,7 @@ test_guard_local_primary_keeps_primary() {
   _guard_run
   c="$(_calls)"
   assert_contains "$c" "compose --project-directory $TMP/compose --profile jobs up -d"
-  assert_contains "$c" "freeradius"
+  assert_contains "$c" "up -d --no-deps app web queue scheduler nms freeradius golden-jobs"
   assert_contains "$(_sql)" "role"
   assert_eq "$(cat "$HA_DIR/role")" primary
 }
@@ -137,7 +137,7 @@ test_guard_vps_primary_sets_direct() {
   _guard_env vps primary vps
   _guard_run
   c="$(_calls)"
-  assert_contains "$c" "--profile jobs up -d app web queue scheduler nms golden-jobs"
+  assert_contains "$c" "--profile jobs up -d --no-deps app web queue scheduler nms golden-jobs"
   assert_contains "$c" "radmin -e set module status golden_buffered fail"
   assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=OFF"
 }
@@ -177,4 +177,32 @@ test_guard_holds_lock() {
   exec 8>&-
   assert_eq "$rc" 0
   [ ! -e "$TMP/calls.log" ]
+}
+test_guard_alert_deduped_per_state() {
+  _guard_env local standby local NULL
+  _guard_run; _guard_run
+  assert_eq "$(grep -c "no fail-back" "$HA_DIR/ha-alerts.log")" 1
+  # condition ends (MikroTik lists the VPS first), then returns: alerts again
+  echo "$_G_VPS_FIRST" > "$TMP/stub.curl.out"; _guard_run
+  echo "$_G_LOCAL_FIRST" > "$TMP/stub.curl.out"; _guard_run
+  assert_eq "$(grep -c "no fail-back" "$HA_DIR/ha-alerts.log")" 2
+}
+test_guard_desired_role_read_failure_does_not_alert() {
+  _guard_env local standby local NULL
+  echo 1 > "$TMP/stub.docker.rc.1"
+  _guard_run
+  assert_not_contains "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" "no fail-back"
+  assert_contains "$(cat "$TMP/guard.out")" "desired_role read failed"
+  assert_not_contains "$(_calls)" "up -d"
+}
+test_guard_read_only_failure_alerts_and_continues() {
+  _guard_env vps secondary local
+  echo 1 > "$TMP/stub.docker.rc.2"   # call 1 compose stop, call 2 SET GLOBAL read_only=ON
+  _guard_run
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "read_only=ON failed"
+  assert_contains "$(_calls)" "golden_buffered alive"
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "golden_ha.node_state"
+}
+test_guard_unit_has_start_timeout() {
+  grep -q '^TimeoutStartSec=120' "$REPO_ROOT/deploy/ha/systemd/golden-role-guard.service"
 }

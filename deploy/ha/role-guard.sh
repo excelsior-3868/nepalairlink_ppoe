@@ -28,13 +28,19 @@ fi
 act() { # run a command, or only say so under --dry-run
   if [ "$DRY" = 1 ]; then ha_log "DRY: $*"; else "$@"; fi
 }
-stack_up()   { act ha_compose --profile jobs up -d $GUARDED; }
-stack_stop() { act ha_compose --profile jobs stop $GUARDED; }
-read_only()  { act ha_sql_nolog "SET GLOBAL read_only=$1;"; }
+# --no-deps: never wait on health checks (app has a 600s start_period) while holding the lock.
+stack_up()   { act ha_compose --profile jobs up -d --no-deps $GUARDED || ha_log "WARN: compose up failed"; }
+stack_stop() { act ha_compose --profile jobs stop $GUARDED || ha_log "WARN: compose stop failed"; }
+read_only() {
+  act ha_sql_nolog "SET GLOBAL read_only=$1;" && return 0
+  if [ "$1" = ON ]; then ha_alert crit "SET GLOBAL read_only=ON failed: DB may still accept writes"
+  else ha_log "WARN: SET GLOBAL read_only=$1 failed"; fi
+}
 write_state() { # <role> [clear-desired]
   local extra=""
   [ "${2:-}" = clear ] && extra=", desired_role=NULL"
-  act ha_sql_nolog "INSERT INTO golden_ha.node_state (id, role) VALUES (1, '$1') ON DUPLICATE KEY UPDATE role=VALUES(role)$extra, updated_at=NOW();"
+  act ha_sql_nolog "INSERT INTO golden_ha.node_state (id, role) VALUES (1, '$1') ON DUPLICATE KEY UPDATE role=VALUES(role)$extra, updated_at=NOW();" \
+    || ha_log "WARN: golden_ha.node_state write failed (role $1)"
 }
 set_role() { [ "$DRY" = 1 ] || ha_role_set "$1"; }
 
@@ -72,16 +78,28 @@ if [ "$rc" -ne 0 ]; then
   first=unreachable
 fi
 
+ALERT_STATE="$HA_DIR/role-guard.alert"
+cond=""
 case "$first:$marker" in
   local:primary)
+    # The ovpn watchdog (ovpn-health.sh) follows the role marker by itself; nothing to do here.
     enforce_primary; write_state primary ;;
   local:standby|local:fenced|local:secondary)
-    desired="$(ha_sql "SELECT desired_role FROM golden_ha.node_state WHERE id=1;" 2>/dev/null | head -n1)"
-    if [ "$desired" = primary ]; then
+    drc=0
+    desired="$(ha_sql "SELECT desired_role FROM golden_ha.node_state WHERE id=1;" 2>/dev/null | head -n1; exit "${PIPESTATUS[0]}")" || drc=$?
+    if [ "$drc" -ne 0 ]; then
+      ha_log "WARN: desired_role read failed (exit $drc); staying $marker"
+      cond="$(cat "$ALERT_STATE" 2>/dev/null)"   # unknown condition: keep the dedupe state as it is
+      enforce_down; write_state "$marker"
+    elif [ "$desired" = primary ]; then
       ha_log "fail-back requested and MikroTik lists Local first: becoming primary"
       enforce_primary; set_role primary; write_state primary clear
     else
-      ha_alert crit "MikroTik lists Local first but no fail-back was requested"
+      cond="failback-not-requested:$marker"
+      if [ "$(cat "$ALERT_STATE" 2>/dev/null)" != "$cond" ]; then
+        ha_alert crit "MikroTik lists Local first but no fail-back was requested"
+        echo "$cond" > "$ALERT_STATE"
+      fi
       enforce_down; write_state "$marker"
     fi ;;
   vps:primary)
@@ -92,4 +110,5 @@ case "$first:$marker" in
   *)
     enforce_down; write_state "$marker" ;;
 esac
+[ -n "$cond" ] || rm -f "$ALERT_STATE"   # condition ended: the next occurrence alerts again
 exit 0

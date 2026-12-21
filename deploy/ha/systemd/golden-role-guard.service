@@ -4,4 +4,5 @@ After=docker.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=120
 ExecStart=/opt/golden-ha/deploy/ha/role-guard.sh
