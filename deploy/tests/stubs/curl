@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Test stub: records the call, replays canned output/exit code from $TMP.
+# Per-call sequence: if stub.curl.out.N / stub.curl.rc.N exist for the Nth call they win;
+# otherwise the plain stub.curl.out / stub.curl.rc are used.
 n="$(basename "$0")"
 echo "$0 $*" >> "$TMP/calls.log"
 echo "$*" >> "$TMP/curl.args"
-[ -f "$TMP/stub.$n.out" ] && cat "$TMP/stub.$n.out"
-[ -f "$TMP/stub.$n.rc" ] && exit "$(cat "$TMP/stub.$n.rc")"
+c=$(( $(cat "$TMP/curl.count" 2>/dev/null || echo 0) + 1 )); echo "$c" > "$TMP/curl.count"
+out="$TMP/stub.$n.out"; rc="$TMP/stub.$n.rc"
+[ -f "$out.$c" ] && out="$out.$c"
+[ -f "$rc.$c" ] && rc="$rc.$c"
+[ -f "$out" ] && cat "$out"
+[ -f "$rc" ] && exit "$(cat "$rc")"
 exit 0
