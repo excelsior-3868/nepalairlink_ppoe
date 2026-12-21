@@ -60,8 +60,8 @@ function Flow() {
   const steps = [
     { icon: <Package size={18} />, title: 'Build', text: 'Images are built on this server from the code.' },
     { icon: <Lock size={18} />, title: 'VPN', text: 'Connect to the Local server over the VPN.' },
-    { icon: <Upload size={18} />, title: 'Copy', text: 'Images and compose files go over SSH.' },
-    { icon: <PlayCircle size={18} />, title: 'Run', text: 'The Local server loads the images and starts them.' },
+    { icon: <Upload size={18} />, title: 'Push', text: 'Only changed layers go to a registry on the Local server.' },
+    { icon: <PlayCircle size={18} />, title: 'Run', text: 'The Local server pulls from its own registry and starts.' },
   ]
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -100,12 +100,13 @@ export default function DeploymentGuide() {
 
       <GlassCard className="space-y-4">
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          The images are built here, then copied to the Local server and started there.
-          The Local server does not build anything and only ever receives:
+          The images are built here and pushed to a private registry running on the Local server, through an SSH tunnel over the VPN.
+          Only the layers the Local server doesn't already have are sent. The first deploy sends everything (about 700 MB);
+          after that, a normal code change sends only a few MB. The Local server never builds anything, needs no internet, and only ever receives:
         </p>
         <Flow />
         <ul className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-          <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" />Image bundle: app, nms, web, freeradius, mariadb, docker-proxy</li>
+          <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" />Image layers: app, nms, web, freeradius, mariadb, docker-proxy</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker-compose.local.yml</C> + <C>docker-compose.nexus.yml</C></li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker/mariadb/initdb.local/</C> (first-boot schema)</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>.env</C> (secrets) and <C>vpn/olt.ovpn</C>, copied once by hand</li>
@@ -114,11 +115,12 @@ export default function DeploymentGuide() {
 
       <Section n={1} icon={<ListChecks size={18} />} title="Before you start">
         <ul className="list-disc pl-5 space-y-1">
-          <li>The VPN to the Local server is connected, and <C>ssh user@LOCAL_IP</C> works from this server, ideally with an SSH key.</li>
+          <li>The VPN to the Local server is up. On this server it runs as <C>openvpn-client@goldenhub</C> and starts at boot.</li>
+          <li><C>ssh golden-local</C> logs in without a password (key <C>~/.ssh/golden_local</C>).</li>
           <li>The Local server has Docker and the compose plugin: <C>docker compose version</C> works.</li>
           <li>The SSH user can run <C>docker</C> without sudo (it is in the <C>docker</C> group).</li>
           <li>Both servers have the same CPU type: <C>uname -m</C> prints the same on both (normally <C>x86_64</C>).</li>
-          <li>The Local server has free disk space for the bundle and images: about 3 GB.</li>
+          <li>The Local server has free disk space: about 5 GB for the registry and the running images.</li>
         </ul>
       </Section>
 
@@ -127,10 +129,10 @@ export default function DeploymentGuide() {
         <Code>{`cd /home/airlink_golden
 cp deploy/ship.env.example deploy/ship.env
 nano deploy/ship.env      # set LOCAL_HOST, LOCAL_USER, LOCAL_PORT, LOCAL_DIR`}</Code>
-        <Code>{`LOCAL_HOST=10.x.x.x        # Local server IP on the VPN
-LOCAL_USER=deploy
+        <Code>{`LOCAL_HOST=172.16.17.17
+LOCAL_USER=golden
 LOCAL_PORT=22
-LOCAL_DIR=/opt/golden`}</Code>
+LOCAL_DIR=/data/golden_billing`}</Code>
       </Section>
 
       <Section n={3} icon={<Lock size={18} />} title="Put the secrets on the Local server (once)">
@@ -139,10 +141,10 @@ LOCAL_DIR=/opt/golden`}</Code>
           These three values must match the live server: <C>APP_KEY</C>, <C>NMS_SECRET_KEY</C> and <C>RADIUS_DOCKER_NETWORKS_SECRET</C>.
           If they don't, stored passwords won't decrypt and the app can't talk to FreeRADIUS.
         </p>
-        <Code>{`ssh user@LOCAL_IP "mkdir -p /opt/golden/vpn && chmod 700 /opt/golden"
-scp .env           user@LOCAL_IP:/opt/golden/.env
-scp vpn/olt.ovpn   user@LOCAL_IP:/opt/golden/vpn/     # only needed for the OLT tunnel
-ssh user@LOCAL_IP "chmod 600 /opt/golden/.env"`}</Code>
+        <Code>{`ssh golden-local "mkdir -p /data/golden_billing/vpn && chmod 700 /data/golden_billing"
+scp .env           golden-local:/data/golden_billing/.env
+scp vpn/olt.ovpn   golden-local:/data/golden_billing/vpn/     # only needed for the OLT tunnel
+ssh golden-local "chmod 600 /data/golden_billing/.env"`}</Code>
         <Note>
           Check the copied <C>.env</C> first. It must not have <C>APP_DEBUG=true</C>, and <C>GOLDEN_WEB_PORT</C> must be a port that is free on the Local server. The default is 80.
         </Note>
@@ -152,16 +154,21 @@ ssh user@LOCAL_IP "chmod 600 /opt/golden/.env"`}</Code>
         <p>Run one command on this server, with the VPN connected:</p>
         <Code>{`cd /home/airlink_golden
 deploy/ship-images.sh --dry-run     # shows every step and changes nothing
-deploy/ship-images.sh               # build, copy, load, start, wait until healthy`}</Code>
-        <p>The script runs six steps:</p>
+deploy/ship-images.sh               # build, push changed layers, start, wait until healthy`}</Code>
+        <p>The script runs seven steps:</p>
         <ol className="list-decimal pl-5 space-y-1">
           <li>Checks that the Local server can be reached and has Docker.</li>
-          <li>Builds the images. The tag is the current git commit, for example <C>da3cc9fe43</C>.</li>
-          <li>Saves all six images to one <C>.tar.gz</C> file. The Local server needs no internet access.</li>
-          <li>Copies the bundle, the compose files and <C>initdb.local</C>.</li>
-          <li>Runs <C>docker load</C>, then <C>docker compose up -d --no-build</C>.</li>
+          <li>Makes sure the registry container <C>golden-registry</C> is running there, on <C>127.0.0.1:5000</C> only (never exposed to the network). Its data lives in <C>registry/</C>.</li>
+          <li>Builds the images. The tag is the current git commit, for example <C>80c431d314</C>.</li>
+          <li>Opens an SSH tunnel and runs <C>docker push</C>. Layers the registry already has are skipped.</li>
+          <li>Copies the compose files and <C>initdb.local</C>.</li>
+          <li>On the Local server: <C>docker compose pull</C> from its own registry, then <C>up -d --no-build --pull never</C>.</li>
           <li>Waits for the app to report healthy, then saves the tag to <C>.deployed_tag</C>.</li>
         </ol>
+        <Note tone="info">
+          The first deploy is slow because every layer has to cross the VPN once (it was measured at about 100 KB/s). If a push is interrupted,
+          just run the script again: layers that already arrived are not sent again.
+        </Note>
         <Note tone="info">
           Commit your changes before shipping. The image tag is the commit hash, so uncommitted changes would ship under a tag that doesn't match what is in git. The script warns when that happens.
         </Note>
@@ -174,10 +181,10 @@ deploy/ship-images.sh               # build, copy, load, start, wait until healt
         </p>
         <Code>{`# on the live server (read-only)
 sudo deploy/export-golden-state.sh /root/export
-scp /root/export/golden-state-*/airlink_golden.sql.gz user@LOCAL_IP:/opt/golden/`}</Code>
+scp /root/export/golden-state-*/airlink_golden.sql.gz golden-local:/data/golden_billing/`}</Code>
         <Code>{`# on the Local server
-cd /opt/golden
-export REGISTRY=airlink TAG=$(cat .deployed_tag)
+cd /data/golden_billing
+export REGISTRY=127.0.0.1:5000 TAG=$(cat .deployed_tag)
 C="docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml"
 $C stop app nms web
 gunzip -c airlink_golden.sql.gz | docker exec -i airlink-mariadb-golden \\
@@ -193,13 +200,10 @@ $C up -d --no-build`}</Code>
         <p>To update, commit the change and run <C>deploy/ship-images.sh</C> again. The database volume is kept.</p>
         <p>
           To roll back, use the previous tag. The script prints that tag after every deploy.
-          Older images stay loaded on the Local server, so the rollback needs no copy:
+          Every tag stays in the Local registry, so a rollback sends nothing over the VPN:
         </p>
-        <Code>{`# on the Local server
-cd /opt/golden
-REGISTRY=airlink TAG=<previous-tag> docker compose \\
-  -f docker-compose.local.yml -f docker-compose.nexus.yml up -d --no-build`}</Code>
-        <p>Remove old images now and then to free disk space: <C>docker image prune -a</C> on the Local server.</p>
+        <Code>{`deploy/ship-images.sh --tag <previous-tag>`}</Code>
+        <p>Remove unused images now and then to free disk space: <C>docker image prune</C> on the Local server.</p>
       </Section>
 
       <Section icon={<AlertTriangle size={18} />} title="Important">
