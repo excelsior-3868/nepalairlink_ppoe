@@ -15,3 +15,5 @@ services:
     image: ${REGISTRY:?set REGISTRY}/golden/web:${TAG:-latest}
   freeradius:
     image: ${REGISTRY:?set REGISTRY}/golden/freeradius:${TAG:-latest}
+  golden-jobs:
+    image: ${REGISTRY:?set REGISTRY}/golden/jobs:${TAG:-latest}

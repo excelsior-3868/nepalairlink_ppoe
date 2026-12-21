@@ -1,0 +1,11 @@
+# Backend test image: the dev image plus the code and dev dependencies baked in, so the suite
+# can run on a host that has no source tree (the Local server). Build context is the repo root:
+#   docker build -t golden-backend-dev-base docker/backend   # the dev image first
+#   docker build -f docker/backend/Dockerfile.test -t golden-ha-itest/backend-test:<sha> .
+# Run it only against a throwaway database (deploy/ha/it/backend-tests.sh); never against Golden.
+ARG BASE_IMAGE=golden-backend-dev-base
+FROM ${BASE_IMAGE}
+
+WORKDIR /var/www/html
+COPY backend/ /var/www/html/
+RUN composer install --no-interaction --prefer-dist --no-progress

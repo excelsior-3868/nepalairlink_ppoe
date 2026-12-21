@@ -222,6 +222,27 @@ services:
     depends_on:
       - app
 
+  golden-jobs:
+    profiles: ["jobs"]
+    build:
+      context: .
+      dockerfile: docker/jobs/Dockerfile
+    container_name: airlink-jobs-golden
+    # Shares the NMS network namespace: the OLTs (via the NMS OpenVPN tunnel), the DB at
+    # 172.21.0.2 and the NMS API at 127.0.0.1:8080 are reached exactly as the host jobs did.
+    network_mode: "service:nms"
+    # Not auto-restarted: it acts on live OLTs and the database, so it is started
+    # deliberately (--profile jobs / install.sh --enable-jobs) and never revives on its own.
+    restart: "no"
+    environment:
+      GOLDEN_JOBS_IN_NMS_NETNS: "1"
+      GOLDEN_DB_HOST: "172.21.0.2"
+      DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
+      APP_KEY: ${APP_KEY}
+      TZ: Asia/Kathmandu
+    depends_on:
+      - nms
+
   docker-proxy:
     image: tecnativa/docker-socket-proxy:latest
     container_name: airlink-docker-proxy-golden

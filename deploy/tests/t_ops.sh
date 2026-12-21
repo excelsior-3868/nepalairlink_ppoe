@@ -21,17 +21,15 @@ test_cron_entries_exact_with_jobs() {
   _load_ops; ENABLE_JOBS=1; export CRON_DIR="$TMP"; DRY_RUN=0; install_cron
   c="$(cat "$TMP/airlink-golden")"
   assert_contains "$c" "CRON_TZ=Asia/Kathmandu"
-  assert_contains "$c" "0 23 * * * root /opt/airlink/deploy/backup-golden-db.sh >> /var/log/golden_db_backup.log 2>&1"
-  assert_contains "$c" "*/5 * * * * root /usr/bin/python3 /opt/airlink/correlate_cpe_serials.py >> /var/log/cpe_correlate.log 2>&1"
-  assert_contains "$c" "0 * * * * root /usr/bin/python3 /opt/airlink/scripts/sync_ont_optical.py >> /var/log/ont_optical_sync.log 2>&1"
-  assert_eq "$(grep -c '^[^#].*python3' "$TMP/airlink-golden")" 2
+  assert_contains "$c" "0 23 * * * root BACKUP_DIR=/data/backups/golden RETENTION_DAYS=14 /opt/airlink/deploy/backup-golden-db.sh >> /var/log/golden_db_backup.log 2>&1"
+  # The OLT/CPE jobs now run inside the golden-jobs container, never on the host.
+  assert_eq "$(grep -c 'python' "$TMP/airlink-golden")" 0
 }
 test_cron_jobs_commented_without_enable_jobs() {
   _load_ops; export CRON_DIR="$TMP"; DRY_RUN=0; install_cron
   c="$(cat "$TMP/airlink-golden")"
-  assert_contains "$c" "0 23 * * * root /opt/airlink/deploy/backup-golden-db.sh"
-  assert_eq "$(grep -c '^[^#].*python3' "$TMP/airlink-golden")" 0
-  assert_contains "$c" "#*/5 * * * * root /usr/bin/python3"
+  assert_contains "$c" "0 23 * * * root BACKUP_DIR=/data/backups/golden RETENTION_DAYS=14 /opt/airlink/deploy/backup-golden-db.sh"
+  assert_eq "$(grep -c 'python3' "$TMP/airlink-golden")" 0
 }
 test_cron_file_mode() {
   _load_ops; export CRON_DIR="$TMP"; DRY_RUN=0; install_cron; assert_eq "$(stat -c %a "$TMP/airlink-golden")" 644

@@ -24,6 +24,8 @@ import pymysql
 
 # Auto-detect container netns if OLT is not reachable directly
 def check_and_nsenter():
+    if os.getenv("GOLDEN_JOBS_IN_NMS_NETNS") == "1":
+        return  # already inside the NMS network namespace (golden-jobs container)
     s = socket.socket()
     s.settimeout(1.5)
     try:
@@ -52,7 +54,7 @@ DB_NAME = "airlink_golden"
 def get_db():
     # Try container IP first, then golden-mariadb, then localhost:3310
     candidates = [
-        ("172.21.0.2", 3306),
+        (os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306),
         ("golden-mariadb", 3306),
         ("127.0.0.1", 3310),
     ]

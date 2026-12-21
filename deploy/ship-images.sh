@@ -30,7 +30,7 @@ REMOTE_REG="127.0.0.1:5000"           # the registry as the Local server itself 
 PUSH_REG="localhost:$TUNNEL_PORT"     # the same registry as seen from here, via the tunnel
 REGISTRY_IMAGE="registry:2"
 BASE_IMAGES=(mariadb:11 tecnativa/docker-socket-proxy:latest)
-SERVICES=(app nms web freeradius)
+SERVICES=(app nms web freeradius golden-jobs)   # compose service names; image of golden-jobs is golden/jobs
 
 BUILD=1 PUSH=1 DRY=0 JOBS=0 TAG=""
 while [ $# -gt 0 ]; do
@@ -84,7 +84,7 @@ if [ "$PUSH" = 1 ]; then
   step "4/7 Push changed layers through an SSH tunnel ($PUSH_REG -> $REMOTE_REG)"
   run "${SSH[@]}" -O forward -L "127.0.0.1:$TUNNEL_PORT:$REMOTE_REG"
   for s in "${SERVICES[@]}"; do
-    img="$PUSH_REG/golden/$s:$TAG"
+    img="$PUSH_REG/golden/${s#golden-}:$TAG"
     [ "$DRY" = 1 ] || docker image inspect "$img" >/dev/null 2>&1 \
       || { echo "Image $img not built (run without --skip-build)" >&2; exit 1; }
     run docker push -q "$img"

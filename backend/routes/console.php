@@ -27,3 +27,7 @@ Schedule::command('radius:close-stale-sessions')->everyFiveMinutes()->withoutOve
 // the hot radacct table stays small. Off-peak, in bounded batches. Voucher
 // history is never touched: its quota is summed from radacct on every login.
 Schedule::command('radius:prune-accounting --apply')->dailyAt('03:30')->withoutOverlapping();
+
+// NMS metrics (written by the Go poller into the same database) only ever grow: drop rows older
+// than 90 days in bounded batches, after the 03:30 accounting prune.
+Schedule::command('nms:prune-metrics --apply')->dailyAt('03:45')->withoutOverlapping();

@@ -24,6 +24,8 @@ DB_PASS = os.getenv("DB_PASSWORD", "airlink_pass")
 DB_NAME = "airlink_golden"
 
 def check_and_nsenter():
+    if os.getenv("GOLDEN_JOBS_IN_NMS_NETNS") == "1":
+        return  # already inside the NMS network namespace (golden-jobs container)
     s = socket.socket()
     s.settimeout(1.5)
     try:
@@ -46,7 +48,7 @@ def check_and_nsenter():
 
 def get_db():
     candidates = [
-        ("172.21.0.2", 3306),
+        (os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306),
         ("golden-mariadb", 3306),
         ("127.0.0.1", 3310),
     ]

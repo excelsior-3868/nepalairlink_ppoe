@@ -9,7 +9,8 @@ CONTAINER="${CONTAINER:-airlink-mariadb-golden}"
 DATABASES="${DATABASES:-airlink_golden}"
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/airlink-golden}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
-RCLONE_REMOTE="${RCLONE_REMOTE:-gdrive}"
+# Set but empty (RCLONE_REMOTE="") = local copy only: no upload, exit 0 (the Local server).
+RCLONE_REMOTE="${RCLONE_REMOTE-gdrive}"
 # Deliberately NOT the live server's airlink-backups/golden, and host-tagged file names:
 # a copy must never overwrite or be mistaken for the live server's nightly backups.
 DRIVE_DIR="${DRIVE_DIR:-airlink-backups/golden-local}"
@@ -40,6 +41,7 @@ log "wrote $file ($(du -h "$file" | cut -f1))"
 
 find "$BACKUP_DIR" -name "airlink_golden_*.sql.gz" -mtime +"$((RETENTION_DAYS - 1))" -delete
 
+if [ -z "$RCLONE_REMOTE" ]; then log "RCLONE_REMOTE empty: local backup only; done"; exit 0; fi
 if ! command -v rclone >/dev/null; then log "ERROR: rclone not installed; local backup only"; exit 2; fi
 remotes="$(rclone listremotes || true)"   # no pipe into grep -q: SIGPIPE + pipefail
 if ! grep -qx "${RCLONE_REMOTE}:" <<<"$remotes"; then
