@@ -40,6 +40,7 @@ _tick() {
   esac
   bash "$WATCH" >"$TMP/watch.out" 2>&1
 }
+_seed() { echo "$1" > "$HA_DIR/watch.count"; echo "${2:-$HA_NOW}" > "$HA_DIR/watch.count.ts"; }
 _count() { cat "$HA_DIR/watch.count" 2>/dev/null || echo none; }
 _promotes() { cat "$TMP/promote.args" 2>/dev/null || true; }
 
@@ -52,7 +53,7 @@ test_watch_noop_when_not_secondary() {
 }
 test_watch_resets_on_healthy_probe() {
   _watch_env secondary
-  echo 120 > "$HA_DIR/watch.count"
+  _seed 120
   _tick ok down
   assert_eq "$(_count)" 0
   assert_eq "$(_promotes)" ""
@@ -79,7 +80,7 @@ test_watch_mikrotik_unreachable_never_promotes() {
 }
 test_watch_promotes_after_six_confirmed_ticks() {
   _watch_env secondary
-  for i in 1 2 3 4 5; do _tick fail down; done
+  for i in 1 2 3 4 5; do _tick fail down; export HA_NOW=$((HA_NOW + 30)); done
   assert_eq "$(_count)" 150
   assert_eq "$(_promotes)" ""
   _tick fail down
@@ -88,15 +89,15 @@ test_watch_promotes_after_six_confirmed_ticks() {
 }
 test_watch_flap_resets_counter() {
   _watch_env secondary
-  _tick fail down; _tick fail down; _tick ok down
-  for i in 1 2 3 4 5; do _tick fail down; done
+  _tick fail down; export HA_NOW=$((HA_NOW + 30)); _tick fail down; export HA_NOW=$((HA_NOW + 30)); _tick ok down
+  for i in 1 2 3 4 5; do export HA_NOW=$((HA_NOW + 30)); _tick fail down; done
   assert_eq "$(_promotes)" ""
   assert_eq "$(_count)" 150
 }
 test_watch_promote_failure_alerts_and_resets() {
   _watch_env secondary
   echo 7 > "$TMP/promote.rc"
-  echo 150 > "$HA_DIR/watch.count"
+  _seed 150
   _tick fail down
   assert_eq "$(_promotes)" "--reason auto"
   assert_eq "$(_count)" 0
@@ -123,4 +124,24 @@ test_watch_alert_throttled() {
   assert_eq "$(grep -c 'link down, Local alive' "$HA_DIR/ha-alerts.log")" 1
   export HA_NOW=$((1000000 + 1800)); _tick fail up
   assert_eq "$(grep -c 'link down, Local alive' "$HA_DIR/ha-alerts.log")" 2
+}
+test_watch_stale_counter_does_not_promote() {
+  _watch_env secondary
+  _seed 150 $((HA_NOW - 600))
+  _tick fail down
+  assert_eq "$(_promotes)" ""
+  assert_eq "$(_count)" 30
+}
+test_watch_fresh_counter_promotes() {
+  _watch_env secondary
+  _seed 150 $((HA_NOW - 30))
+  _tick fail down
+  assert_eq "$(_promotes)" "--reason auto"
+}
+test_watch_non_secondary_clears_counter() {
+  _watch_env primary
+  _seed 120
+  _tick fail down
+  [ ! -e "$HA_DIR/watch.count" ]
+  [ ! -e "$HA_DIR/watch.count.ts" ]
 }

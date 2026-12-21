@@ -15,14 +15,23 @@ TICK=30
 THRESHOLD=180
 WARN_EVERY=1800
 
-[ "$(ha_role_get)" = secondary ] || exit 0
+STALE_AFTER=90   # three tick periods: an older counter is not "consecutive" any more
+
+if [ "$(ha_role_get)" != secondary ]; then
+  rm -f "$HA_DIR/watch.count" "$HA_DIR/watch.count.ts"   # a later return to secondary starts from 0
+  exit 0
+fi
 ha_lock watch || exit 0
 
 COUNT_FILE="$HA_DIR/watch.count"
 WARN_FILE="$HA_DIR/watch.warn.ts"
 now() { echo "${HA_NOW:-$(date +%s)}"; }
 
-save_count() { echo "$1" > "$COUNT_FILE.tmp.$$" && mv "$COUNT_FILE.tmp.$$" "$COUNT_FILE"; }
+TS_FILE="$COUNT_FILE.ts"
+save_count() {
+  echo "$(now)" > "$TS_FILE.tmp.$$" && mv "$TS_FILE.tmp.$$" "$TS_FILE"
+  echo "$1" > "$COUNT_FILE.tmp.$$" && mv "$COUNT_FILE.tmp.$$" "$COUNT_FILE"
+}
 
 warn_throttled() {
   local last t
@@ -37,6 +46,9 @@ warn_throttled() {
 
 count="$(cat "$COUNT_FILE" 2>/dev/null)"
 [[ "$count" =~ ^[0-9]+$ ]] || count=0
+last="$(cat "$TS_FILE" 2>/dev/null)"
+# Missing/garbled timestamp or one older than STALE_AFTER: the run of down ticks was broken.
+if ! [[ "$last" =~ ^[0-9]+$ ]] || [ $(( $(now) - last )) -gt "$STALE_AFTER" ]; then count=0; fi
 
 if HA_PEER_TIMEOUT=5 ha_peer_sql "SELECT 1" >/dev/null 2>&1; then
   save_count 0
