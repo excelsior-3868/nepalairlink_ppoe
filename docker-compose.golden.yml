@@ -51,6 +51,7 @@ services:
       - "127.0.0.1:3310:3306"
     volumes:
       - mariadb_golden_data:/var/lib/mysql
+      - ./docker/mariadb/conf.d/${GOLDEN_DB_CNF:-golden-primary.cnf}:/etc/mysql/conf.d/zz-golden-ha.cnf:ro
       # No nalrd_backup.sql mount — this tenant starts empty.
       - ./docker/mariadb/initdb.golden:/docker-entrypoint-initdb.d:ro
     networks:

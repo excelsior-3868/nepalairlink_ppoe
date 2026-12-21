@@ -1,0 +1,14 @@
+# Golden HA (primary config). The same pair of files serves both directions: the node
+# that is currently writable mounts golden-primary.cnf, the other golden-replica.cnf
+# (via GOLDEN_DB_CNF). server_id stays with the machine after a takeover.
+[mysqld]
+server_id=10
+read_only=ON
+log_bin=golden-bin
+binlog_format=ROW
+gtid_strict_mode=ON
+sync_binlog=1
+binlog_expire_logs_seconds=604800
+log_slave_updates=ON
+replicate_do_db=airlink_golden
+slave_compressed_protocol=1

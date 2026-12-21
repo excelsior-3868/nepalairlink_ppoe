@@ -109,6 +109,8 @@ run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
   docker-compose.nexus.yml "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker-compose.override.yml"
 run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
   --chmod=Da+rx,Fa+r docker/mariadb/initdb.local "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker/mariadb/"
+run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
+  --chmod=Da+rx,Fa+r docker/mariadb/conf.d "$LOCAL_USER@$LOCAL_HOST:$LOCAL_DIR/docker/mariadb/"
 
 step "6/7 Pull from the Local registry and start"
 PROFILE=""; [ "$JOBS" = 1 ] && PROFILE="--profile jobs"

@@ -32,3 +32,44 @@ test_compose_default_network_pinned_for_cron_scripts() {
   out="$(_cfg config)"
   assert_contains "$out" 172.21.0.0/16; assert_contains "$out" 172.21.0.2
 }
+
+_mariadb_cnf_source() { # <compose file> <cnf name or empty>
+  _dummy_env
+  local out
+  out="$(GOLDEN_DB_CNF="$2" docker compose -f "$REPO_ROOT/$1" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config --format json)"
+  python3 -c '
+import json,sys
+v=json.load(sys.stdin)["services"]["golden-mariadb"]["volumes"]
+m=[x for x in v if x.get("target")=="/etc/mysql/conf.d/zz-golden-ha.cnf"]
+assert m, "no ha cnf mount"
+assert m[0].get("read_only") is True, "not read-only"
+print(m[0]["source"])' <<<"$out"
+}
+test_compose_golden_mariadb_mounts_ha_cnf() {
+  src="$(_mariadb_cnf_source docker-compose.golden.yml golden-replica.cnf)"
+  case "$src" in */golden-replica.cnf) ;; *) echo "bad source $src"; return 1;; esac
+  src="$(_mariadb_cnf_source docker-compose.golden.yml "")"
+  case "$src" in */golden-primary.cnf) ;; *) echo "bad default $src"; return 1;; esac
+}
+test_compose_local_mariadb_mounts_ha_cnf() {
+  src="$(_mariadb_cnf_source docker-compose.local.yml golden-replica.cnf)"
+  case "$src" in */golden-replica.cnf) ;; *) echo "bad source $src"; return 1;; esac
+  src="$(_mariadb_cnf_source docker-compose.local.yml "")"
+  case "$src" in */golden-primary.cnf) ;; *) echo "bad default $src"; return 1;; esac
+}
+test_ship_images_syncs_conf_d() {
+  printf 'LOCAL_HOST=h\nLOCAL_USER=u\n' > "$TMP/ship.env"
+  out="$(SHIP_ENV="$TMP/ship.env" bash "$REPO_ROOT/deploy/ship-images.sh" --dry-run --skip-build 2>&1)"
+  assert_contains "$out" "docker/mariadb/conf.d"
+}
+test_ha_cnf_files_have_required_options() {
+  for f in primary replica; do
+    c="$(cat "$REPO_ROOT/docker/mariadb/conf.d/golden-$f.cnf")"
+    for o in read_only=ON log_bin=golden-bin binlog_format=ROW gtid_strict_mode=ON sync_binlog=1 \
+             binlog_expire_logs_seconds=604800 log_slave_updates=ON replicate_do_db=airlink_golden slave_compressed_protocol=1; do
+      assert_contains "$c" "$o" "($f)"
+    done
+  done
+  assert_contains "$(cat "$REPO_ROOT/docker/mariadb/conf.d/golden-primary.cnf")" server_id=10
+  assert_contains "$(cat "$REPO_ROOT/docker/mariadb/conf.d/golden-replica.cnf")" server_id=20
+}
