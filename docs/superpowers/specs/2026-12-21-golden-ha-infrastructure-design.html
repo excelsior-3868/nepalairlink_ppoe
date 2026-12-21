@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden high availability design</title>
+<meta name="claude:search" content="An infrastructure design document for running a PPPoE billing and RADIUS system on an on-premises primary server with a cloud VPS as an automatic standby. It opens with an architecture diagram of the two servers, the MikroTik router acting as referee and the replication tunnel, then covers roles, database replication, failover, fail-back, backups and a timed one-night migration plan with rollback. Also known as an HA design, failover runbook or disaster recovery plan.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#101317,#e9ecf1);--mute:light-dark(#4b5563,#a3acb9);
+--line:light-dark(#e3e6ea,#252b34);--panel:light-dark(#f5f7f9,#161b22);
+--red:#e6261f;--blue:light-dark(#0a5cff,#5b93ff);--amber:#ffb400;--green:light-dark(#00a05a,#2fcf86);
+--amberInk:light-dark(#8a5b00,#ffcc4d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Figtree,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,50px);line-height:1.05;font-weight:800;margin:0 0 14px}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;font-weight:800;margin:0 0 6px}
+h3{font-size:19px;line-height:1.25;margin:26px 0 6px}
+p,li{max-width:72ch}
+.lead{font-size:18px;color:var(--ink);max-width:62ch}
+.mute{color:var(--mute)}
+.status{display:inline-block;font-size:14px;font-weight:600;padding:4px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);margin-bottom:14px}
+.hero{border-bottom:6px solid var(--blue)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(20px,3vw,40px);align-items:start}
+.todo{background:var(--panel);border-radius:14px;padding:18px 20px}
+.todo h2{font-size:20px}
+.todo ol{margin:8px 0 0;padding-left:20px}.todo li{margin:6px 0}
+figure{margin:0}
+figure svg{width:100%;height:auto;display:block}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;font-size:14px;font-weight:600;padding:8px 12px;border-radius:99px;border:1px solid var(--line)}
+nav.scroll a:hover,nav.scroll a:focus-visible{border-color:var(--blue);outline:none}
+section+section{border-top:1px solid var(--line)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:800;font-size:14px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em;background:var(--panel);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:#101317;color:#e9ecf1;border-radius:12px;padding:16px;margin:0;font:13.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+pre code{background:none;padding:0;color:inherit}
+.code{position:relative;margin:10px 0}
+.copy{position:absolute;top:8px;right:8px;font:600 13px Figtree,sans-serif;min-height:36px;padding:6px 12px;border-radius:8px;border:1px solid #39414d;background:#1b2028;color:#e9ecf1;cursor:pointer}
+.copy:focus-visible{outline:2px solid var(--amber)}
+.steps{list-style:none;padding:0;margin:12px 0;counter-reset:s}
+.steps li{counter-increment:s;position:relative;padding:10px 0 10px 46px;border-bottom:1px solid var(--line);max-width:none}
+.steps li::before{content:counter(s);position:absolute;left:0;top:9px;width:32px;height:32px;border-radius:50%;background:var(--blue);color:#fff;font-weight:800;display:grid;place-items:center;font-size:15px}
+.steps.red li::before{background:var(--red)}.steps.green li::before{background:var(--green)}
+.tag{font-size:13px;font-weight:800;padding:2px 8px;border-radius:6px;white-space:nowrap}
+.t-auto{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+.t-man{background:color-mix(in srgb,var(--amber) 25%,transparent);color:var(--amberInk)}
+.opt{border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+.opt.pick{border:2px solid var(--blue)}
+.opt h3{margin-top:0}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:14px;margin-top:12px}
+.big{font-size:clamp(28px,4vw,40px);font-weight:800;line-height:1}
+.mock{border:1px solid var(--line);border-radius:14px;padding:18px;background:var(--panel);font-size:15px}
+.mock .row{display:flex;flex-wrap:wrap;gap:8px 16px;margin:4px 0}
+.mock button{font:700 15px Figtree,sans-serif;min-height:44px;padding:8px 16px;border-radius:10px;border:0;margin:10px 10px 0 0}
+.b1{background:var(--blue);color:#fff}.b2{background:var(--line);color:var(--mute)}
+.pill{display:inline-block;font-size:13px;font-weight:700;padding:2px 9px;border-radius:99px}
+.ok{background:color-mix(in srgb,var(--green) 18%,transparent);color:var(--green)}
+ul.tight li{margin:5px 0}
+.anti li::marker{color:var(--red)}
+footer{font-size:14px;color:var(--mute)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:700}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero"><div class="wrap grid2">
+<div>
+<span class="status">Design complete · awaiting approval · planning only, nothing implemented</span>
+<h1>Golden runs on the Local server, and the VPS takes over by itself when the MikroTik confirms Local is down</h1>
+<p class="lead">For about 5,000 PPPoE customers. One writable database at a time, accounting never lost, and the Golden MikroTik acting as referee so the two servers can never both be primary.</p>
+<div class="todo">
+<h2>What has to happen before building</h2>
+<ol>
+<li>Approve this design.</li>
+<li>Network: give the Local server a public IP (1:1 NAT of a spare <code>182.93.80.176/29</code> address on the MikroTik, or the second port <code>eno2</code>), and confirm which.</li>
+<li>Cloudflare: <code>golden.nepalairlink.com</code> → Local server, <code>golden-vps.nepalairlink.com</code> → VPS, both proxied.</li>
+<li>MikroTik: a restricted user that can change only <code>/radius</code> order and <code>/ip dns static</code>, logging in only from the two servers.</li>
+<li>VPS: upgrade to about 16 GB RAM and more disk before go-live.</li>
+</ol>
+</div>
+</div>
+<figure>
+<svg viewBox="0 0 640 470" role="img" aria-label="Customers connect through the Golden MikroTik, which asks the Local server first for RADIUS and the VPS second. The Local server keeps an outbound SSH tunnel to the VPS, which carries database replication. The VPS checks the Local server through the MikroTik before taking over.">
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+<marker id="ahb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--blue)"/></marker>
+<marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--green)"/></marker>
+<marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--red)"/></marker>
+</defs>
+<g fill="none" stroke="currentColor" stroke-width="1.5" font-family="Figtree,sans-serif">
+ <!-- customers -->
+ <rect x="230" y="10" width="180" height="46" rx="23" stroke="var(--line)" fill="var(--panel)"/>
+ <text x="320" y="38" text-anchor="middle" fill="currentColor" stroke="none" font-size="15" font-weight="700">~5,000 customers</text>
+ <line x1="320" y1="56" x2="320" y2="104" marker-end="url(#ah)"/>
+ <text x="330" y="86" fill="currentColor" stroke="none" font-size="12">PPPoE</text>
+ <!-- mikrotik -->
+ <rect x="215" y="106" width="210" height="64" rx="10" stroke="var(--red)" stroke-width="3" fill="var(--bg)"/>
+ <text x="320" y="133" text-anchor="middle" fill="currentColor" stroke="none" font-size="16" font-weight="800">Golden MikroTik</text>
+ <text x="320" y="154" text-anchor="middle" fill="var(--red)" stroke="none" font-size="13" font-weight="700">NAS · referee</text>
+ <!-- local -->
+ <rect x="10" y="300" width="230" height="140" rx="12" stroke="var(--blue)" stroke-width="3" fill="var(--bg)"/>
+ <text x="125" y="328" text-anchor="middle" fill="currentColor" stroke="none" font-size="16" font-weight="800">Local server</text>
+ <text x="125" y="348" text-anchor="middle" fill="var(--blue)" stroke="none" font-size="13" font-weight="700">PRIMARY · 172.16.17.17</text>
+ <text x="125" y="372" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">DB read-write · RADIUS</text>
+ <text x="125" y="390" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">staff UI · jobs · NMS</text>
+ <text x="125" y="408" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">expired page · /data</text>
+ <!-- vps -->
+ <rect x="400" y="300" width="230" height="140" rx="12" stroke="var(--amber)" stroke-width="3" fill="var(--bg)"/>
+ <text x="515" y="328" text-anchor="middle" fill="currentColor" stroke="none" font-size="16" font-weight="800">VPS</text>
+ <text x="515" y="348" text-anchor="middle" fill="var(--amberInk)" stroke="none" font-size="13" font-weight="700">SECONDARY · 169.58.174.21</text>
+ <text x="515" y="372" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">DB read-only replica</text>
+ <text x="515" y="390" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">RADIUS, accounting buffered</text>
+ <text x="515" y="408" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">UI · jobs · NMS stopped</text>
+ <!-- radius arrows -->
+ <path d="M250,170 L140,296" stroke="var(--blue)" stroke-width="2.5" marker-end="url(#ahb)"/>
+ <text x="96" y="226" fill="var(--blue)" stroke="none" font-size="12" font-weight="700">RADIUS #1</text>
+ <text x="96" y="242" fill="currentColor" stroke="none" font-size="12">LAN, asked first</text>
+ <path d="M390,170 L500,296" stroke-dasharray="6 5" marker-end="url(#ah)"/>
+ <text x="462" y="226" fill="currentColor" stroke="none" font-size="12" font-weight="700">RADIUS #2</text>
+ <text x="462" y="242" fill="currentColor" stroke="none" font-size="12">after 1.5 s timeout</text>
+ <!-- tunnel -->
+ <path d="M242,352 L396,352" stroke="var(--green)" stroke-width="2.5" marker-end="url(#ahg)"/>
+ <text x="319" y="343" text-anchor="middle" fill="var(--green)" stroke="none" font-size="12" font-weight="700">SSH tunnel, outbound</text>
+ <path d="M242,384 L396,384" stroke="var(--green)" stroke-dasharray="5 4" marker-end="url(#ahg)"/>
+ <text x="319" y="402" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">DB replication, ~10 KB/s</text>
+ <!-- referee check -->
+ <path d="M560,296 C590,230 520,150 428,140" stroke="var(--red)" stroke-width="2" marker-end="url(#ahr)"/>
+ <text x="560" y="200" text-anchor="middle" fill="var(--red)" stroke="none" font-size="12" font-weight="700">"can you see Local?"</text>
+ <text x="560" y="216" text-anchor="middle" fill="currentColor" stroke="none" font-size="12">then swap RADIUS order</text>
+</g>
+</svg>
+<figcaption>Normal running. Logins go to the Local server first; the VPS answers only if Local is silent for 1.5 s. The Local server opens the tunnel, so the VPS needs no way into the site.</figcaption>
+</figure>
+</div></header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#numbers">Numbers</a><a href="#goals">Goals</a><a href="#approaches">Approaches</a><a href="#network">Addresses and network</a><a href="#roles">Roles</a><a href="#replication">Replication</a><a href="#radius">MikroTik RADIUS</a><a href="#portal">Expired page</a><a href="#freeradius">Shared FreeRADIUS</a><a href="#takeover">Takeover</a><a href="#comeback">Local comes back</a><a href="#failback">Switch back</a><a href="#ui">HA page</a><a href="#ops">Backups and logs</a><a href="#migration">Migration plan</a><a href="#decided">Decided</a>
+</nav>
+
+<main>
+<section class="band" id="numbers"><div class="wrap">
+<h2>At 5,000 customers the Local server is ample; the VPS is not</h2>
+<p class="mute">Measured on 21 Dec 2026 on the live Golden system, scaled ×4.4.</p>
+<div class="cards">
+<div class="opt"><div class="big">~4,500</div><p>open RADIUS sessions (1,037 today)</p></div>
+<div class="opt"><div class="big">~15/s</div><p>accounting updates at the 300 s interim interval</p></div>
+<div class="opt"><div class="big">+2–3 GB</div><p>database growth per year (479 MB today, half of it accounting)</p></div>
+<div class="opt"><div class="big">~50 GB</div><p>RADIUS logs per year if not rotated (11 GB today)</p></div>
+</div>
+<h3>Today and at scale</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Measure</th><th>Today (VPS)</th><th>At 5,000 customers</th></tr></thead>
+<tbody>
+<tr><td>PPPoE customers</td><td>1,138 (1,094 active)</td><td>5,000</td></tr>
+<tr><td>New sessions per day</td><td>~3,600</td><td>~16,000</td></tr>
+<tr><td><code>radacct</code> rows</td><td>274k since 6 Oct 2026</td><td>~6M per year</td></tr>
+<tr><td>NAS</td><td>1 MikroTik CCR2116 (182.93.80.178, also 111.119.46.2)</td><td>same</td></tr>
+<tr><td>OLTs / ONTs</td><td>6 / 3,848</td><td>grows with customers</td></tr>
+<tr><td>Hotspot vouchers</td><td>0 (PPPoE only)</td><td>PPPoE only</td></tr>
+</tbody></table></div>
+<h3>The two servers and the link between them</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Server</th><th>CPU</th><th>RAM</th><th>Disk</th><th>Internet</th></tr></thead>
+<tbody>
+<tr><td>Local 172.16.17.17 (Ubuntu 26.04)</td><td>4</td><td>22 GB</td><td>98 GB root, 688 GB <code>/data</code></td><td>none; outbound to the VPS to be opened</td></tr>
+<tr><td>VPS 169.58.174.21 (3 tenants)</td><td>4</td><td>7.8 GB, 6.1 used</td><td>96 GB, 79% used</td><td>yes</td></tr>
+</tbody></table></div>
+<div class="scroll"><table class="stack" style="margin-top:12px">
+<thead><tr><th>Path</th><th>Measured</th></tr></thead>
+<tbody>
+<tr><td>VPS → Golden MikroTik, internet</td><td>~210 ms, steady (177–235)</td></tr>
+<tr><td>VPS → Local over the goldenhub VPN</td><td>~434 ms average, spikes to 870 ms, ~88 KB/s account limit</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="goals"><div class="wrap grid2">
+<div>
+<h2>Customers keep working with no one touching anything</h2>
+<h3>Goals</h3>
+<ul class="tight">
+<li>When the Local server fails, logins continue within seconds and the VPS takes over the whole Golden service within minutes, with no human action.</li>
+<li>No accounting lost across an outage or a takeover.</li>
+<li>Exactly one writable Golden database at any moment; never two primaries.</li>
+<li>All Local-server state on <code>/data</code>; nightly backups kept off the box.</li>
+<li>Returning to the Local server is a planned, tested procedure.</li>
+</ul>
+<h3>Non-goals</h3>
+<ul class="tight">
+<li>Automatic switch back to the Local server. Re-syncing it is automatic; only the switch back is manual, so the servers can't flip back and forth.</li>
+<li>Changing Mera or Annapurna behaviour (the shared FreeRADIUS changes only for Golden).</li>
+<li>Zero loss of staff edits made in the last seconds before a crash (replication is asynchronous).</li>
+</ul>
+</div>
+<div>
+<h3>Failures even if it "works"</h3>
+<ul class="tight anti">
+<li>Two Golden databases accepting writes at once, including the Local server coming back by itself after a takeover.</li>
+<li>Queue or scheduler jobs running on both servers (double charges, double router actions).</li>
+<li>A second OLT VPN session with the shared certificate knocking the other one off.</li>
+<li>The VPS taking over because only the link between the servers failed.</li>
+<li>Anything that makes the VPS default route, Mera or Annapurna depend on the Local server.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="approaches"><div class="wrap">
+<h2>One-way replication, with the MikroTik deciding who is primary</h2>
+<div class="cards">
+<div class="opt pick"><h3>A. One-way replication, buffered accounting, MikroTik referee <span class="pill ok">chosen</span></h3><p>The Local server holds the only writable database; the VPS keeps a read-only copy. A dropped link only delays the copy and never creates conflicting data. The MikroTik sits next to the Local server, so it can tell "Local is down" from "only the link is down".</p></div>
+<div class="opt"><h3>B. Two-way replication</h3><p>Both sides writable. Rejected: a link drop while both take writes leaves two databases that disagree, with no automatic repair.</p></div>
+<div class="opt"><h3>C. Synchronous cluster (Galera)</h3><p>Rejected: needs a third machine, and every write would wait for the ~210 ms round trip.</p></div>
+<div class="opt"><h3>Every write confirmed by the VPS (semi-sync)</h3><p>Not adopted: about +210 ms on every accounting record and staff save, and it switches itself off exactly when the link is unhealthy. Stays a setting to enable if a faster link appears.</p></div>
+</div>
+</div></section>
+
+<section class="band" id="network"><div class="wrap">
+<h2>The Local server gets its own public address; staff use one address per server</h2>
+<div class="grid2">
+<div>
+<h3>Public IP for the Local server <span class="tag t-man">open decision</span></h3>
+<div class="cards" style="margin-top:6px">
+<div class="opt pick"><h3>1:1 NAT on the MikroTik <span class="pill ok">preferred</span></h3><p>A spare address in the router's <code>182.93.80.176/29</code> block mapped to 172.16.17.17, inbound only 443 (and 80 for redirects). No cabling or server routing changes; the router firewall stays the one front door.</p></div>
+<div class="opt"><h3>Second port <code>eno2</code></h3><p>Its own public IP from the ISP. Internet leaves by <code>eno2</code>, while LAN, customer and OLT networks stay on <code>eno1</code> so RADIUS replies still reach the MikroTik. The server's own firewall is the only protection.</p></div>
+</div>
+<p>Either way: Cloudflare record <strong>proxied</strong>, 443 accepted only from Cloudflare's ranges, SSH only from admin IPs, the database and RADIUS never public, and a Cloudflare Origin Certificate on the Local server (up to 15 years, nothing to renew). With internet the Local server can verify reCAPTCHA again.</p>
+</div>
+<div>
+<h3>Two fixed staff addresses</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Address</th><th>Points to</th><th>Used when</th></tr></thead>
+<tbody>
+<tr><td><code>https://golden.nepalairlink.com</code></td><td>Local server</td><td>normal running</td></tr>
+<tr><td><code>https://golden-vps.nepalairlink.com</code></td><td>VPS</td><td>after a takeover</td></tr>
+</tbody></table></div>
+<ul class="tight">
+<li>No DNS changes on takeover, so no Cloudflare automation.</li>
+<li>While the VPS is standby, <code>golden-vps</code> shows a status page: "This is the standby server. Golden is running on the Local server", with replication lag. After a takeover it serves the full app.</li>
+<li>The takeover alert names the address to use; the HA page shows both, the active one marked.</li>
+<li>Accepted: when the Local server is down, <code>golden.nepalairlink.com</code> shows Cloudflare's unreachable page and staff switch to <code>golden-vps</code>.</li>
+</ul>
+</div>
+</div>
+<div class="grid2">
+<div>
+<h3>The link between the servers</h3>
+<p>The Local server opens one SSH tunnel to the VPS and keeps it up; nothing opens into the site for it.</p>
+<ul class="tight">
+<li><code>autossh</code> (restarts on drop) to VPS user <code>golden-link</code>: key only, no shell, can open only the two forwards below, accepted only from the site's public IP.</li>
+<li><code>127.0.0.1:3307</code> on the VPS → Local MariaDB 3306: replication, and replaying the VPS's buffered accounting.</li>
+<li><code>127.0.0.1:2223</code> on the VPS → Local SSH 22: deploys, instead of the VPN.</li>
+<li>Replication also uses TLS and its own user inside the tunnel. The goldenhub VPN stays as a fallback admin path only.</li>
+</ul>
+<p>If the tunnel drops, replication pauses and catches up, buffered accounting waits, RADIUS is unaffected, and <strong>no takeover happens</strong>.</p>
+</div>
+<div>
+<h3 id="storage">Local server storage on <code>/data</code></h3>
+<ul class="tight">
+<li>Docker's storage moves to <code>/data/docker</code>: images, containers and every volume (MariaDB, RADIUS logs, registry).</li>
+<li><code>/data/golden_billing/</code>: compose files, <code>.env</code>, registry, the role marker.</li>
+<li><code>/data/backups/golden/</code>: nightly dumps and any saved-writes files.</li>
+<li>Container logs capped at 50 MB × 5 files.</li>
+</ul>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="roles"><div class="wrap">
+<h2>Every service runs in exactly one place</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Component</th><th>Local (normal: primary)</th><th>VPS (normal: secondary)</th><th>VPS after takeover</th></tr></thead>
+<tbody>
+<tr><td>MariaDB <code>airlink_golden</code></td><td>read-write, change log on</td><td>read-only copy</td><td>read-write</td></tr>
+<tr><td>FreeRADIUS (Golden)</td><td>own container, writes directly</td><td>shared server, accounting buffered to a file</td><td>writes directly</td></tr>
+<tr><td>Staff UI and expired page</td><td>running</td><td>stopped</td><td>running</td></tr>
+<tr><td>Queue and scheduler</td><td>running</td><td>stopped</td><td>running</td></tr>
+<tr><td>NMS and OLT tunnel</td><td>running</td><td>stopped</td><td>running</td></tr>
+<tr><td>Host crons (CPE, ONT optical)</td><td>on</td><td>off</td><td>on</td></tr>
+</tbody></table></div>
+</div></section>
+
+<section class="band" id="replication"><div class="wrap grid2">
+<div>
+<h2>The VPS copies every change, a few seconds behind</h2>
+<ul class="tight">
+<li>Primary: row-based change log with global transaction IDs, strict mode, each change flushed to disk, logs kept 7 days for catch-up.</li>
+<li>Copy on the VPS: <code>read_only=ON</code>, only <code>airlink_golden</code>, connects to <code>127.0.0.1:3307</code> with TLS and compression, and keeps its own change log so it can become primary cleanly.</li>
+<li>Replication user <code>repl_golden</code> can only read the change log. The app user <code>airlink</code> has no admin rights (checked), so read-only really stops it.</li>
+<li>The Local database is never opened to the LAN or the internet.</li>
+<li>About 10 KB/s of changes at 5,000 customers.</li>
+</ul>
+</div>
+<div>
+<h3>Watched every minute on the VPS</h3>
+<p>Both replication threads running, and how far behind the copy is. Alert after 5 minutes behind or a stopped thread.</p>
+</div>
+</div></section>
+
+<section class="band" id="radius"><div class="wrap grid2">
+<div>
+<h2>The MikroTik asks the Local server first, then the VPS</h2>
+<div class="code"><button class="copy" type="button" data-c="rcfg">Copy</button><pre><code id="rcfg">/radius
+add service=ppp address=172.16.17.17 secret=&lt;local-secret&gt; \
+    src-address=&lt;router LAN IP, e.g. 172.16.17.1&gt; \
+    timeout=1500ms comment="Golden PRIMARY - Local server"
+add service=ppp address=169.58.174.21 secret=&lt;vps-secret&gt; \
+    timeout=1500ms comment="Golden SECONDARY - VPS"
+/ppp aaa set use-radius=yes accounting=yes interim-update=5m
+/radius incoming set accept=yes port=3799</code></pre></div>
+<p class="mute">Reference configuration; nothing has been changed on the router.</p>
+</div>
+<div>
+<ul class="tight">
+<li><strong>Order is priority.</strong> RouterOS asks the first entry and moves on after 1.5 s, so a dead primary costs a short delay per login, not a failed login.</li>
+<li>Each FreeRADIUS accepts the router from the address it arrives from (LAN for Local, public for the VPS), with the matching secret and <code>virtual_server = golden</code>.</li>
+<li><code>/radius incoming</code> lets either server disconnect a customer or change their plan (expiry, recharge).</li>
+<li><strong>The order of these two entries is the record of who is primary.</strong> Only a takeover and a planned switch back change it.</li>
+</ul>
+</div>
+</div></section>
+
+<section class="band" id="portal"><div class="wrap">
+<h2>The expired-customer page follows the primary</h2>
+<p>Today: customer → MikroTik web proxy → <code>http://golden-disabled.nepalairlink.com/expired</code> → nginx on the VPS host (adds the secret header) → Golden web → Laravel. It is plain HTTP, so no certificate is needed.</p>
+<ul class="tight">
+<li>The page's web setup moves into the Golden web container, so it ships with every deploy and runs wherever the web runs.</li>
+<li>MikroTik static DNS sends <code>golden-disabled.nepalairlink.com</code> to the primary: 172.16.17.17 normally, 169.58.174.21 after a takeover. Walled-garden rules allow both servers on port 80.</li>
+<li>The Local server trusts the router's LAN address; the VPS keeps the public ones.</li>
+<li>Router config exported before and after each change.</li>
+</ul>
+</div></section>
+
+<section class="band" id="freeradius"><div class="wrap grid2">
+<div>
+<h2>On the VPS, Golden's RADIUS never writes to the copy</h2>
+<p>Two versions of Golden's RADIUS site, both generated from the same policy so they can't drift:</p>
+<h3>Buffered (VPS is secondary)</h3>
+<ul class="tight">
+<li>Logins checked against the read-only copy.</li>
+<li>Accounting written to a file; a reader replays it into the Local primary through the tunnel, retrying while the primary is unreachable.</li>
+<li>Login-time writes removed: the MAC refresh (done again at the next login on the primary) and the voucher updates (Golden has none).</li>
+</ul>
+<h3>Direct (VPS is primary)</h3>
+<p>The same as the Local server: logins and accounting straight to the now-writable database. Switching versions is a link change and a reload, no rebuild.</p>
+</div>
+<div>
+<h3>Accepted trade-off</h3>
+<p>During an outage the VPS can't see sessions it started itself until they're replayed, so a customer could log in on two devices or pass a usage cap for that time.</p>
+<h3>Approved rebuild</h3>
+<p>Adding the two versions means rebuilding the shared <code>airlink-prod-freeradius</code>, built from the Mera checkout. It cuts RADIUS for Mera, Annapurna and Golden for about 10–30 seconds. <strong>Approved</strong>, in a low-traffic window, 01:00–04:00 Nepal time. The change is committed in both repos.</p>
+</div>
+</div></section>
+
+<section class="band" id="takeover"><div class="wrap grid2">
+<div>
+<h2>The VPS takes over only when the MikroTik confirms Local is down for 3 minutes</h2>
+<p>A watcher on the VPS runs every 30 seconds:</p>
+<ol class="steps">
+<li>Check the Local server through the tunnel (database and app).</li>
+<li>If that fails, ask the MikroTik whether <em>it</em> can reach 172.16.17.17 on the LAN.</li>
+<li>Decide:
+<ul class="tight">
+<li>Tunnel works → healthy, do nothing.</li>
+<li>Tunnel down but the MikroTik sees Local → only the link failed: alert, no takeover.</li>
+<li>MikroTik unreachable → whole site down, customers offline anyway: alert, no takeover.</li>
+<li>Tunnel down and the MikroTik confirms Local unreachable for 3 minutes in a row → take over.</li>
+</ul></li>
+</ol>
+</div>
+<div>
+<h3>Takeover</h3>
+<ol class="steps red">
+<li>Stop replication and make the VPS database writable.</li>
+<li>Switch Golden's RADIUS site on the VPS to direct.</li>
+<li>Start the staff UI, web, queue, scheduler and NMS on the VPS; turn on the host crons.</li>
+<li>On the MikroTik: VPS to the top of the RADIUS list; DNS for the expired page → the VPS. <code>golden-vps.nepalairlink.com</code> switches from the standby page to the full app.</li>
+<li>Alert: "Golden is now running on the VPS: use https://golden-vps.nepalairlink.com".</li>
+</ol>
+<p class="mute">The same script runs by hand from the HA page as "Take over now".</p>
+<h3>MikroTik login for this</h3>
+<p>A dedicated user that can change only the RADIUS list and static DNS, logging in only from the two servers. It's the first automated change to the router, so every change is logged and the config exported before each takeover.</p>
+</div>
+</div></section>
+
+<section class="band" id="comeback"><div class="wrap">
+<h2>When the Local server comes back, it fences itself and re-syncs from the VPS</h2>
+<p>Its database is behind in two ways: it misses everything since the takeover, and it may hold a few seconds of writes the VPS never got. That extra history is why it can't simply resume copying.</p>
+<div class="grid2">
+<div>
+<h3>Stage 1: boot <span class="tag t-auto">automatic</span></h3>
+<ol class="steps">
+<li>Only MariaDB and the role guard start; the UI, jobs, NMS and RADIUS stay off.</li>
+<li>The guard asks the MikroTik who is first in the RADIUS list: the VPS.</li>
+<li>The Local server marks itself fenced and sets its database read-only. If the MikroTik can't be reached it keeps its last role and never promotes itself.</li>
+</ol>
+</div>
+<div>
+<h3>Stage 2: re-sync from the VPS database <span class="tag t-auto">automatic</span></h3>
+<ol class="steps green">
+<li>Save the lost seconds: Local-only writes go to <code>/data/backups/golden/orphaned-&lt;time&gt;.sql</code>, and an alert goes out.</li>
+<li>Reload: a dump of the VPS database comes over the tunnel and replaces the Local one.</li>
+<li>Follow the VPS: the Local server copies every new write and becomes a current standby, so a VPS failure is covered.</li>
+</ol>
+</div>
+</div>
+<h3>Stage 3: what a person does <span class="tag t-man">manual</span></h3>
+<ul class="tight">
+<li>Review the saved-writes file (usually a recharge or a customer edit), re-enter anything that matters on the VPS, then mark it reviewed. Accounting needs nothing: the router resends it.</li>
+<li>Find and fix why the Local server went down.</li>
+<li>Switch back from the HA page in a planned window.</li>
+</ul>
+</div></section>
+
+<section class="band" id="failback"><div class="wrap">
+<h2>Switching back keeps the VPS read-only, and undoes itself if anything fails</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Step</th><th>Action</th><th>VPS state</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>VPS staff UI into maintenance mode; queue, scheduler, NMS and crons stopped</td><td>UI closed, jobs off</td></tr>
+<tr><td>2</td><td>VPS RADIUS to buffered: logins continue, accounting goes to a file</td><td>no RADIUS writes</td></tr>
+<tr><td>3</td><td>VPS database <code>read_only=ON</code></td><td><strong>nothing writable</strong></td></tr>
+<tr><td>4</td><td>Wait until the Local standby has every change (5 min limit)</td><td>read-only</td></tr>
+<tr><td>5</td><td>Local becomes writable; the VPS becomes its copy; MikroTik RADIUS order and DNS back to Local</td><td>copy of Local</td></tr>
+<tr><td>6</td><td>Local stack starts as primary; buffered accounting replays into it</td><td>normal secondary</td></tr>
+<tr><td>7</td><td>Checks: staff login, a customer login, the expired page</td><td>—</td></tr>
+</tbody></table></div>
+<p>If any of steps 1–5 fails, the agent undoes what it did in reverse order and leaves the VPS as primary. There is never a moment with two writable databases, or none.</p>
+<h3>Host agent on both servers</h3>
+<p>The UI never does the switch itself, because the switch stops the app it runs in. The button writes a request file to a shared folder (same pattern as the existing RADIUS restart). A root service picks it up, re-checks that it's still allowed, runs one switch at a time, ignores requests older than 2 minutes, and writes progress and history. It also publishes the live state every 30 seconds for the page.</p>
+</div></section>
+
+<section class="band" id="ui"><div class="wrap grid2">
+<div>
+<h2>Settings → High Availability shows the state and holds the two buttons</h2>
+<ul class="tight">
+<li>Admin only, plus a new permission <code>manage_high_availability</code>. Shown on whichever server is primary.</li>
+<li><strong>Switch to Local server</strong>: enabled only when the VPS is primary, the Local server is a caught-up standby, the tunnel is up, the MikroTik answers and every saved-writes file is reviewed. Otherwise greyed out with the reason.</li>
+<li><strong>Take over now</strong>: for planned Local maintenance. Makes the Local server read-only first, so nothing is lost, then runs the same takeover.</li>
+<li>Both need the typed phrase (<code>SWITCH TO LOCAL</code> or <code>TAKE OVER</code>) and a fresh 2FA code, and are logged with the admin's name.</li>
+<li>After pressing: "Switch started; the system moves to the other server in about 5 minutes". The outcome appears in History on the new primary.</li>
+</ul>
+</div>
+<div class="mock" aria-label="Sketch of the High Availability settings page">
+<strong>High Availability</strong>
+<div class="row"><span>Primary: <strong>VPS</strong> since 21 Dec 14:05, automatic takeover</span></div>
+<div class="row"><span>Local server: <span class="pill ok">standby</span> lag 0 s · tunnel up</span></div>
+<div class="row"><span>MikroTik: reachable · RADIUS order: VPS, Local</span></div>
+<div class="row"><span>Saved writes to review: <code>orphaned-20261221-1402.sql</code> · Mark reviewed</span></div>
+<button class="b1" type="button" tabindex="-1">Switch to Local server</button><button class="b2" type="button" tabindex="-1">Take over now</button>
+<p class="mute" style="margin-bottom:4px">History</p>
+<div class="row"><span>21 Dec 14:05 · Automatic takeover (Local unreachable 3 min, MikroTik confirmed)</span></div>
+<div class="row"><span>21 Dec 14:31 · Local re-synced from the VPS, now standby</span></div>
+<p class="mute" style="margin:10px 0 0;font-size:13px">Sketch with sample values.</p>
+</div>
+</div></section>
+
+<section class="band" id="ops"><div class="wrap grid2">
+<div>
+<h2>Backups leave the site through the VPS</h2>
+<ul class="tight">
+<li>Local: nightly dump to <code>/data/backups/golden/</code>, kept 14 days.</li>
+<li>Off-site: the VPS dumps from its copy nightly and uploads to Google Drive as today, because the Local server has no internet.</li>
+</ul>
+</div>
+<div>
+<h3>Logs and growth</h3>
+<ul class="tight">
+<li>FreeRADIUS logs and accounting files rotated daily, compressed, 30 days, on both servers.</li>
+<li>Monthly archive of old <code>radacct</code> rows on the primary.</li>
+<li>90-day retention for <code>radpostauth</code> and <code>metrics</code>.</li>
+</ul>
+<h3>VPS capacity</h3>
+<p>In a takeover the VPS runs all of Golden next to Mera and Annapurna. <strong>Upgrade to about 16 GB RAM and more disk before go-live</strong>, with about 2 GB of database memory for Golden.</p>
+</div>
+</div></section>
+
+<section class="band" id="migration"><div class="wrap">
+<h2>Migration plan: Golden moves from the VPS to the Local server in one night, with no accounting lost</h2>
+<p class="lead">Customers stay online throughout: logins keep working from the VPS while the data moves. Staff are frozen for about 60–90 minutes in a 01:00–04:00 Nepal-time window. Until the go/no-go point the VPS remains the untouched source of truth, so rollback is simple.</p>
+
+<div class="cards">
+<div class="opt"><div class="big">5</div><p>phases: prepare, rehearse, cutover night, verify and drill, clean up</p></div>
+<div class="opt"><div class="big">60–90 min</div><p>staff freeze on cutover night (confirmed by the rehearsal)</p></div>
+<div class="opt"><div class="big">0</div><p>customer logins interrupted by the cutover itself</p></div>
+<div class="opt"><div class="big">1</div><p>go/no-go point, before the Local server takes any writes</p></div>
+</div>
+
+<h3>Who does what</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Who</th><th>Responsible for</th></tr></thead>
+<tbody>
+<tr><td>Network admin (Shekhar Sir)</td><td>Outbound path Local → VPS, the site's public IP, the restricted MikroTik user, MikroTik changes on the night</td></tr>
+<tr><td>Builder (Claude with the dev team)</td><td>Building and testing the HA pieces, running the cutover steps and checks</td></tr>
+<tr><td>Billing staff</td><td>Respecting the freeze, then testing a recharge and a customer lookup afterwards</td></tr>
+</tbody></table></div>
+
+<h3>Phase 1: prepare (the week before) <span class="tag t-man">no customer impact</span></h3>
+<ol class="steps">
+<li><strong>Network.</strong> Local server allowed outbound to 169.58.174.21 (TCP 22). Note the site's public IP and allow only that IP for user <code>golden-link</code> on the VPS. Check: tunnel stays up for 24 hours.</li>
+<li><strong>Public IP and addresses.</strong> Local public IP (NAT or <code>eno2</code>) with the firewall limits above; Cloudflare Origin Certificate on the Local server; <code>golden-vps.nepalairlink.com</code> → VPS with its nginx block and standby page. Re-enable reCAPTCHA once the Local server has internet.</li>
+<li><strong>Tunnel forwards.</strong> 127.0.0.1:3307 → Local database, 127.0.0.1:2223 → Local SSH.</li>
+<li><strong>VPS capacity.</strong> RAM to about 16 GB and more disk. Check: <code>free -h</code>, <code>df -h</code>.</li>
+<li><strong>MikroTik user.</strong> Restricted <code>golden-ha</code> user (RADIUS list and static DNS only, from the two servers only). Export the full router config to <code>deploy/portal/backups/</code>.</li>
+<li><strong>Local server storage.</strong> Docker moved to <code>/data/docker</code>; the current test stack (empty database) redeployed and healthy.</li>
+<li><strong>Build the HA pieces</strong> and deploy them switched off: role guard, host agent, takeover watcher, replication settings on both databases, HA settings page, and the expired page inside the web container.</li>
+<li><strong>Shared FreeRADIUS rebuild</strong> (approved, 01:00–04:00): add the buffered and direct Golden site versions. The VPS stays in <em>direct</em> mode, so nothing changes for customers. Check: Mera, Annapurna and Golden test logins after the restart.</li>
+<li><strong>OLT reach.</strong> From the Local server, check whether the OLTs (172.16.16.0/24) are reachable on the LAN; if not, plan the OLT VPN for the Local NMS.</li>
+<li><strong>Announce</strong> the staff freeze window, that <code>https://golden.nepalairlink.com</code> stays the staff address, and that <code>https://golden-vps.nepalairlink.com</code> is the one to use if told the VPS has taken over.</li>
+</ol>
+
+<h3>Phase 2: rehearse (one or two nights before) <span class="tag t-man">no customer impact</span></h3>
+<ol class="steps">
+<li>Dump the live VPS database (<code>airlink_golden</code>, about 480 MB) and the NAS list, copy them through the tunnel, restore them on the Local server. <strong>Time each step</strong>: this sets the real freeze length.</li>
+<li>Start the Local stack <em>without jobs</em> against the copy; compare row counts of the main tables with the VPS (customers, plans, recharges, wallets, radacct, radcheck, radreply).</li>
+<li>Log in to the Local staff UI through the tunnel URL and open a few customers.</li>
+<li>Wipe the rehearsal copy. Nothing from the rehearsal is kept.</li>
+</ol>
+
+<h3>Phase 3: cutover night</h3>
+<p class="mute">Times are relative to the freeze start (T), e.g. T = 01:00 Nepal time. Durations are estimates until the rehearsal confirms them.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Time</th><th>Step</th><th>Check before moving on</th></tr></thead>
+<tbody>
+<tr><td>T−30</td><td>Final checks: tunnel up, fresh off-site backup of the VPS database, MikroTik config exported, Local stack healthy, staff told</td><td>All green, else postpone</td></tr>
+<tr><td>T+0</td><td><strong>Freeze.</strong> VPS staff UI into maintenance mode; stop Golden queue, scheduler and NMS on the VPS; disable the CPE timer and optical cron there</td><td>No Golden job containers running on the VPS</td></tr>
+<tr><td>T+5</td><td>VPS Golden RADIUS switched to <strong>buffered</strong>, its replay target set to the Local database. Logins continue from the VPS database; accounting now goes only to the buffer file</td><td>Test login succeeds; buffer file grows; no new rows in the VPS <code>radacct</code></td></tr>
+<tr><td>T+10</td><td>Dump the VPS database (one consistent snapshot with its transaction position) and the NAS list; copy through the tunnel</td><td>Dump checksum matches on both sides</td></tr>
+<tr><td>T+20</td><td>On the Local server: stop the test stack, replace its database with the dump, put the NAS list into the Local RADIUS, set the trusted router address</td><td>Restore finished with no errors</td></tr>
+<tr><td>T+35</td><td>Start the Local stack <strong>without jobs</strong>; compare row counts with the VPS; open the staff UI through the tunnel URL</td><td>Counts match; staff login works</td></tr>
+<tr><td>T+40</td><td><strong>Go / no-go.</strong> If anything is wrong, roll back now (see below). Until here the Local server has taken no writes</td><td>Decision recorded</td></tr>
+<tr><td>T+42</td><td>Turn on the buffer replay into the Local database</td><td>Buffer drains to empty; open sessions on Local match the VPS</td></tr>
+<tr><td>T+45</td><td>MikroTik: add the Local server as RADIUS #1 (VPS #2, 1.5 s timeout); allow the router's LAN address in the Local RADIUS; static DNS <code>golden-disabled.nepalairlink.com</code> → 172.16.17.17; walled-garden rules allow both servers</td><td>A test PPPoE login is answered by the Local server (shows in its log); the expired page loads for a test expired account</td></tr>
+<tr><td>T+50</td><td>Start jobs on the Local server (queue, scheduler, NMS) and the CPE / optical schedules</td><td>Scheduler ticks; NMS shows OLTs up</td></tr>
+<tr><td>T+55</td><td>Cloudflare: <code>golden.nepalairlink.com</code> → the Local server's public IP (proxied); <code>golden-vps</code> already → the VPS</td><td>Staff UI loads over https from outside the site</td></tr>
+<tr><td>T+60</td><td>Turn the VPS database into the copy: fresh dump from the Local server, restore on the VPS, start replication, <code>read_only=ON</code>. Stop Golden staff UI and web containers on the VPS</td><td>Replication running, lag 0</td></tr>
+<tr><td>T+80</td><td>Enable the role guard on the Local server and the takeover watcher on the VPS. <strong>End the freeze</strong></td><td>HA page shows Local primary, VPS standby, lag 0</td></tr>
+</tbody></table></div>
+
+<h3>Rollback</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>If it fails</th><th>Do this</th><th>Data at risk</th></tr></thead>
+<tbody>
+<tr><td>Before T+40 (go/no-go)</td><td>Point the VPS buffer replay back at the VPS database and let it drain; switch the VPS Golden RADIUS back to direct; restart VPS jobs and staff UI; stop the Local stack</td><td>None: the VPS database was never touched</td></tr>
+<tr><td>T+40 to T+60</td><td>Move the VPS back to RADIUS #1; stop Local jobs; dump the Local database and restore it on the VPS (it now holds the drained accounting); restart the VPS in direct mode</td><td>None if done in order; takes about as long as the restore</td></tr>
+<tr><td>After T+60</td><td>No rollback: use the designed takeover instead ("Take over now" on the HA page)</td><td>None</td></tr>
+</tbody></table></div>
+
+<h3>Phase 4: verify and drill (the next days)</h3>
+<ol class="steps green">
+<li>Same night: online users count matches open sessions; accounting updates arriving on the Local server; a test recharge works; an expired test customer sees the page; CPE and optical jobs ran; nightly backups ran on both servers.</li>
+<li>Next morning: staff check customer lookups, recharges and reports; replication lag stays near 0.</li>
+<li>Drill (a): stop Local RADIUS for 10 minutes. Logins go via the VPS; the buffer fills and then drains.</li>
+<li>Drill (b): cut only the tunnel. No takeover happens.</li>
+<li>Drill (c): power off the Local server. Takeover in about 4 minutes; staff UI and expired page from the VPS. Power it on: it fences itself, saves any orphaned writes, re-syncs and becomes standby.</li>
+<li>Drill (d): switch back from the HA page. Run (c) and (d) in the 01:00–04:00 window.</li>
+</ol>
+
+<h3>Phase 5: clean up (after 7 quiet days)</h3>
+<ul class="tight">
+<li>Remove the old expired-page nginx vhost on the VPS (the page now lives in the web container).</li>
+<li>Remove the Golden CPE timer and optical cron from the VPS host for good (the takeover script turns on its own copies).</li>
+<li>Keep the goldenhub VPN as the admin fallback; remove the old test images from the Local registry.</li>
+<li>Update the in-app Deployment Guide: deploys go through the tunnel, not the VPN.</li>
+</ul>
+
+<h3>Staff addresses after the move</h3>
+<p><code>https://golden.nepalairlink.com</code> moves from the VPS to the Local server at T+55 (same address, now served by the Local server directly). <code>https://golden-vps.nepalairlink.com</code> shows the standby page until a takeover. The old VPS vhost for <code>golden.nepalairlink.com</code> is removed in clean-up.</p>
+</div></section>
+
+<section class="band" id="decided"><div class="wrap grid2">
+<div>
+<h2>Decided on 21 Dec 2026</h2>
+<ul class="tight">
+<li>Everything runs on the Local server; when it's down the VPS takes over everything automatically.</li>
+<li>The Golden MikroTik is the referee and the record of who is primary.</li>
+<li>One-way asynchronous replication; semi-sync not adopted.</li>
+<li>Local server outbound to the VPS through a reverse SSH tunnel; the VPN as fallback only.</li>
+<li>MikroTik RADIUS: Local first, VPS second, 1.5 s timeout.</li>
+<li>Expired-customer page served by whichever server is primary.</li>
+<li>Returned Local server re-syncs from the VPS database automatically; switching back is manual from Settings → High Availability, with the VPS read-only during it.</li>
+<li>Shared FreeRADIUS rebuild approved, 01:00–04:00 Nepal time.</li>
+<li>Two fixed staff addresses: <code>golden.nepalairlink.com</code> → Local server, <code>golden-vps.nepalairlink.com</code> → VPS; no DNS changes on takeover.</li>
+<li>All Local-server state on <code>/data</code>.</li>
+<li>reCAPTCHA off on the Local server until its public IP gives it internet, then back on.</li>
+</ul>
+<h3>Open decision</h3>
+<ul class="tight">
+<li>Public IP for the Local server: 1:1 NAT of a spare <code>182.93.80.176/29</code> address on the MikroTik (preferred) or <code>eno2</code> with a separate ISP address. Needs: is there a spare address in that block?</li>
+</ul>
+</div>
+<div>
+<h3>Left to the builder</h3>
+<ul class="tight">
+<li>Exact MariaDB settings files and where each compose file mounts them.</li>
+<li>The two FreeRADIUS site versions and the second SQL connection to the primary.</li>
+<li>Host firewall on the Local server: 1812/1813 from the router's LAN address, 80 from the LAN and walled garden.</li>
+<li>Where alerts go for the watcher, the replication monitor and the role guard.</li>
+<li>Whether the Local NMS reaches the OLTs on the LAN (172.16.16.0/24) or still needs the OLT VPN.</li>
+
+</ul>
+</div>
+</div></section>
+</main>
+
+<footer class="band"><div class="wrap">Same content as <code>2026-12-21-golden-ha-infrastructure-design.md</code> in this folder.</div></footer>
+
+<script>
+{
+  for (const b of document.querySelectorAll('.copy')) {
+    b.addEventListener('click', async () => {
+      const el = document.getElementById(b.dataset.c);
+      try { await navigator.clipboard.writeText(el.textContent); b.textContent = 'Copied'; }
+      catch (e) { b.textContent = 'Select and copy'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>
