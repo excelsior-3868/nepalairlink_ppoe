@@ -9,7 +9,8 @@ _bp_repo() { # a git repo with one commit; optional existing tags
   local t; for t in "$@"; do git -C "$r" tag -a "$t" -m "$t"; done
   echo "$r"
 }
-_bp() { BUILD_PUSH_ROOT="$TMP/repo" bash "$BP" "$@" 2>&1; }
+_bp_env() { printf 'LOCAL_HOST=h\nLOCAL_USER=u\nLOCAL_PORT=2223\nLOCAL_DIR=/data/x\n' > "$TMP/local.env"; }
+_bp() { _bp_env; LOCAL_ENV="$TMP/local.env" BUILD_PUSH_ROOT="$TMP/repo" bash "$BP" "$@" 2>&1; }
 
 test_build_push_needs_a_version() {
   _bp_repo >/dev/null
@@ -31,7 +32,11 @@ test_build_push_dry_run_plan() {
   assert_contains "$out" "APP_COMMIT=$c"
   for i in app nms web freeradius jobs; do assert_contains "$out" "docker push 127.0.0.1:5000/golden/$i:v1.0.0"; done
   assert_contains "$out" "IMAGE_VERSION=v1.0.0"                             # the hint for Local's .env
-  assert_not_contains "$out" "ssh "                                          # never touches the Local server
+  # Local is never built on, pulled to or started: only the compose files are copied (step 5)
+  assert_contains "$out" "docker-compose.nexus.yml u@h:/data/x/docker-compose.override.yml"
+  cmds="$(printf '%s\n' "$out" | grep '^+ ' || true)"
+  assert_not_contains "$cmds" "up -d"
+  assert_not_contains "$cmds" "docker pull"
   assert_eq "$(git -C "$TMP/repo" tag)" ""                                   # dry run tags nothing
 }
 test_build_push_version_must_be_higher_than_the_last() {
@@ -61,7 +66,7 @@ test_build_push_starts_the_vps_registry_when_missing() {
   assert_not_contains "$out" "0.0.0.0:5000"
 }
 # Interactive: no --version asks. First release proposes v1.0.1; later ones ask patch / minor (feature) / major.
-_bpi() { printf "$1" | BUILD_PUSH_ROOT="$TMP/repo" bash "$BP" --dry-run 2>&1; }
+_bpi() { _bp_env; printf "$1" | LOCAL_ENV="$TMP/local.env" BUILD_PUSH_ROOT="$TMP/repo" bash "$BP" --dry-run 2>&1; }
 _bp_next_commit() { echo "$RANDOM" >> "$TMP/repo/f"; git -C "$TMP/repo" commit -qam next; }
 test_build_push_asks_and_starts_at_v1_0_1() {
   _bp_repo >/dev/null
@@ -98,4 +103,18 @@ test_build_push_refuses_uncommitted_changes_before_asking() {
   out="$(_bpi '1\ny\n')" && { echo "succeeded"; return 1; }
   assert_contains "$out" "uncommitted"
   assert_not_contains "$out" "Patch"
+}
+test_build_push_no_sync_skips_the_compose_copy() {
+  _bp_repo >/dev/null
+  out="$(_bp --version v1.0.1 --dry-run --no-sync)" || { echo "$out"; return 1; }
+  assert_contains "$out" "docker push 127.0.0.1:5000/golden/app:v1.0.1"
+  assert_not_contains "$out" "rsync"
+}
+test_build_push_reports_a_failed_compose_copy_after_pushing() {
+  _bp_repo >/dev/null
+  local rc=0
+  out="$(LOCAL_ENV="$TMP/absent.env" BUILD_PUSH_ROOT="$TMP/repo" bash "$BP" --version v1.0.1 --dry-run 2>&1)" || rc=$?
+  assert_eq "$rc" 3
+  assert_contains "$out" "docker push 127.0.0.1:5000/golden/app:v1.0.1"
+  assert_contains "$out" "deploy/sync-local-compose.sh"
 }

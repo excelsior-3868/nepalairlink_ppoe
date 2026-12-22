@@ -173,15 +173,17 @@ ssh golden-local "chmod 600 /data/golden_billing/.env"`}</Code>
           <li>Refuses uncommitted changes. Asks the version: the first is v1.0.1; after that choose Patch (bug fix), Minor (new feature) or Major, and it works out the next number.</li>
           <li>Tags the commit in git (<C>v1.2.0</C>), so every version can be traced to its code.</li>
           <li>Starts the registry container <C>golden-registry</C> here if needed, on <C>127.0.0.1:5000</C> only (data in <C>/var/lib/golden-registry</C>).</li>
-          <li>Builds the images with the version baked in (shown on <b>Settings → Branding</b>) and pushes them. It never touches the Local server.</li>
+          <li>Builds the images with the version baked in (shown on <b>Settings → Branding</b>) and pushes them, then copies the compose files to the Local server.</li>
         </ol>
-        <p>When the compose files changed (or on the first deploy), copy them over:</p>
-        <Code>{`deploy/sync-local-compose.sh --dry-run
-deploy/sync-local-compose.sh`}</Code>
+        <p>
+          Its last step copies the compose files and the database config to the Local server (files only, nothing is started there).
+          If the Local server can't be reached, the images are still pushed; run <C>deploy/sync-local-compose.sh</C> later.
+        </p>
         <p>Then on the Local server, set the version and start it. Compose pulls the images it doesn't have yet:</p>
         <Code>{`cd /data/golden_billing
 sed -i 's/^IMAGE_VERSION=.*/IMAGE_VERSION=v1.2.0/' .env
-docker compose up -d                       # before the migration
+docker compose pull app nms web freeradius
+docker compose up -d --no-deps app nms web freeradius    # before the migration
 # after the migration (HA installed): let the role guard start it
 sudo /opt/golden-ha/deploy/ha/deploy-up.sh --jobs --expect-dir /data/golden_billing`}</Code>
         <Note tone="info">

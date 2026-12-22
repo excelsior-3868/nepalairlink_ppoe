@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copy the compose files and the MariaDB config from this checkout to the
-# Local server. Images do not travel this way: build them with
+# Local server. deploy/build-push.sh runs this as its last step. Images do not travel this way: build them with
 # deploy/build-push.sh, then set IMAGE_VERSION in the Local server's .env and
 # run `docker compose up -d` there (it pulls from this server's registry
 # through the golden-link tunnel).
@@ -48,6 +48,7 @@ run rsync -e "$RSH" -a docker-compose.nexus.yml "$DEST:$LOCAL_DIR/docker-compose
 run rsync -e "$RSH" -a --chmod=Da+rx,Fa+r docker/mariadb/initdb.local "$DEST:$LOCAL_DIR/docker/mariadb/"
 run rsync -e "$RSH" -a --chmod=Da+rx,Fa+r docker/mariadb/conf.d "$DEST:$LOCAL_DIR/docker/mariadb/"
 
+[ -n "${SYNC_QUIET:-}" ] && exit 0
 echo
 echo "Copied. On the Local server: set IMAGE_VERSION in $LOCAL_DIR/.env, then"
-echo "  cd $LOCAL_DIR && docker compose up -d"
+echo "  cd $LOCAL_DIR && docker compose pull app nms web freeradius && docker compose up -d --no-deps app nms web freeradius"

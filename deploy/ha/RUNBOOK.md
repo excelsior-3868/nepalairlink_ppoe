@@ -376,8 +376,8 @@ wait until `docker inspect -f '{{.State.Health.Status}}' airlink-mariadb-golden`
 deploy uses the same sequence.
 
 Local: images come from the VPS registry (`127.0.0.1:5000`, pushed by `deploy/build-push.sh --version vX.Y.Z`),
-which Local reaches as `127.0.0.1:5001` through `golden-link`. Compose files go over with `deploy/sync-local-compose.sh`
-(settings in VPS `deploy/local.env`: `LOCAL_HOST=127.0.0.1`, `LOCAL_PORT=2223` once the tunnel is up; `LOCAL_DIR` =
+which Local reaches as `127.0.0.1:5001` through `golden-link`. Compose files go over as build-push's last step (`deploy/sync-local-compose.sh`;
+settings in VPS `deploy/local.env`: `LOCAL_HOST=127.0.0.1`, `LOCAL_PORT=2223` once the tunnel is up; `LOCAL_DIR` =
 Local `COMPOSE_DIR`, `/data/golden_billing`). On Local set `REGISTRY=127.0.0.1:5001` and `IMAGE_VERSION=vX.Y.Z` in
 `.env`, then `sudo /opt/golden-ha/deploy/ha/deploy-up.sh --expect-dir /data/golden_billing` (it pulls the missing
 images): the Local marker is `fenced`, so only its database starts (read-only) and the app stays down until T+35
@@ -430,10 +430,9 @@ pre-HA behaviour:
   stays empty), not with `deploy-up.sh`.
 
 ```bash
-./build-push.sh                                 # VPS, from /home/airlink_golden: asks Patch/Minor/Major, tags, builds, pushes
-deploy/sync-local-compose.sh                    # VPS: only when the compose files or DB config changed
-# Local, in /data/golden_billing: IMAGE_VERSION=vX.Y.Z in .env, then
-docker compose up -d                            # pulls the new version through golden-link (127.0.0.1:5001)
+./build-push.sh        # VPS, from /home/airlink_golden: asks Patch/Minor/Major, tags, builds, pushes, copies compose files
+# Local, in /data/golden_billing: IMAGE_VERSION=vX.Y.Z in .env, then (pulls through golden-link, 127.0.0.1:5001)
+docker compose pull app nms web freeradius && docker compose up -d --no-deps app nms web freeradius
 ```
 
 Check: on Local `docker compose images` shows `vX.Y.Z`, `SELECT @@read_only` = 0, the app answers and Settings →
