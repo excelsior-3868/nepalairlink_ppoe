@@ -89,8 +89,9 @@ function FrozenGate({ children }: { children: JSX.Element }) {
   const { user, can } = useAuth()
   const { pathname } = useLocation()
   const canManage = user?.role === 'admin' && can('manage_high_availability')
-  const { data } = useHaState(canManage)
+  const { data, isLoading } = useHaState(canManage)
   const seen = useSyncExternalStore(frozenSeenStore.subscribe, frozenSeenStore.get)
+  if (canManage && isLoading) return null
   const frozen = canManage ? data?.state?.frozen === true : seen
   if (frozen && pathname !== '/settings/high-availability') return <FrozenScreen canManage={canManage} />
   return children

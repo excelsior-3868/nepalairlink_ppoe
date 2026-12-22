@@ -82,7 +82,10 @@ class HighAvailabilityController extends Controller
         ]);
         Log::info('ha.request', ['user' => $user->username, 'action' => $data['action']]);
 
-        return $this->ok(null, 'Switch requested.', 202);
+        return $this->ok(null, [
+            'freeze' => 'Freeze requested.',
+            'unfreeze' => 'Unfreeze requested.',
+        ][$data['action']] ?? 'Switch requested.', 202);
     }
 
     public function orphan(string $name): Response
