@@ -478,11 +478,11 @@ Notes for the table:
 - `ha-watch` (VPS) promotes only after 180 s of "peer DB down AND MikroTik sees Local down". Enabling it at T+80, not
   earlier, avoids a takeover during the freeze.
 - The Laravel scheduler, queue and NMS run on **one server at a time**; on the VPS they are stopped at T+0.
-- `golden-jobs` on the VPS before T+80: normally not running (the host cron runs CPE correlate and ONT optical; `HA_GUARD_JOBS=0`,
-  so the guard never starts it). Check at T-30: `docker ps --filter name=airlink-jobs-golden`. Freeze stops it if it runs;
-  **Unfreeze does not bring it back** (the guard does not start it while `HA_GUARD_JOBS=0`). If it was running before the
-  freeze, after Unfreeze start it by hand: `docker compose -f docker-compose.golden.yml --profile jobs up -d --no-deps --no-build golden-jobs`
-  (from `/home/airlink_golden`).
+- `golden-jobs` on the VPS before T+80: not running (checked on the live VPS 2026-12-22: no `airlink-jobs-golden`
+  container; the host cron runs CPE correlate and ONT optical, and with `HA_GUARD_JOBS=0` the guard never starts it).
+  Freeze's stop of it is a no-op and Unfreeze need not (and does not) restart it. If a later check
+  (`docker ps --filter name=airlink-jobs-golden`) ever shows it running before a freeze, start it by hand after Unfreeze:
+  `docker compose -f docker-compose.golden.yml --profile jobs up -d --no-deps --no-build golden-jobs` (from `/home/airlink_golden`).
 - While the VPS is frozen, re-running `install-ha.sh` is refused. A deploy (`deploy-up.sh`) opens the database, lets the guard
   start app and web only (the web container starts without `nms`: nginx resolves `nms` per request, `/api/nms` answers 502
   while it is stopped) and exits 4 without starting the rest. Unfreeze first for a full deploy.
@@ -511,7 +511,7 @@ spool drains within about 30-60 s (held packets retry every 30 s). No module fil
 remain after 10 minutes, stop and escalate. (Behaviour proven by case (g) of `docker/freeradius/it/golden_modes.sh` in the Mera
 repository, branch `feat/golden-ha-radius`.)
 
-Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); test login answered by the VPS; `radacct` rows grow on the VPS; no buffered detail file left; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#FREEZE '` = 0; HA page no longer shows Frozen; golden-jobs as before the freeze (see the notes).
+Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); test login answered by the VPS; `radacct` rows grow on the VPS; no buffered detail file left; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#FREEZE '` = 0; HA page no longer shows Frozen.
 
 T+40 to T+60 (Local took writes; the VPS holds the drained accounting). This also undoes everything done at T+0 on the VPS:
 
@@ -532,7 +532,7 @@ docker exec airlink-prod-freeradius ls /var/log/freeradius/radacct/golden-buffer
 # (marker primary) starts the services within a minute, so check `docker ps` afterwards.
 ```
 
-Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#FREEZE '` = 0; HA page no longer shows Frozen; the staff UI answers (no 503); golden-jobs as before the freeze (see the notes).
+Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#FREEZE '` = 0; HA page no longer shows Frozen; the staff UI answers (no 503).
 Check: VPS row counts equal the Local dump; test login; jobs running on the VPS only.
 
 After T+60: no rollback. Use the designed takeover (drill (c) / (d) below).
