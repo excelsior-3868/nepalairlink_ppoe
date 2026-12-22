@@ -2,17 +2,19 @@
 # Golden HA host agent (spec 6d), both servers, root.
 #   ha-agent.sh [--dry-run]
 #     Carries out HA_DIR/requests/ha-request.json (written by the web UI; started by golden-ha-agent.path):
-#     {"action":"switch_to_local"|"take_over","requested_by":..,"requested_at":"<ISO8601>","nonce":"<uuid>"}
+#     {"action":"switch_to_local"|"take_over"|"freeze"|"unfreeze","requested_by":..,"requested_at":"<ISO8601>",
+#      "nonce":"<uuid>"}
 #     The file is moved to ha-request.last.json first. Rejected (reason in ha-status.json, state failed)
 #     when malformed, older than 120 s, its nonce is in HA_DIR/nonces.log, the action is unknown or not
-#     valid here (switch_to_local: VPS primary; take_over: Local primary), or the preflight fails.
-#     Otherwise the nonce is recorded and failback-to-local.sh / takeover-planned.sh runs.
+#     valid here (switch_to_local, freeze, unfreeze: VPS primary; take_over: Local primary), or the preflight
+#     fails. Otherwise the nonce is recorded and failback-to-local.sh / takeover-planned.sh /
+#     freeze-vps.sh --freeze|--unfreeze runs (freeze-vps.sh does its own preflight: frozen state, locks).
 #   ha-agent.sh --peer-requests [--dry-run]
 #     Runs the pending rows of this server's golden_ha.peer_requests, oldest first, one at a time
 #     (called on every golden-ha-state tick). Rows older than 120 s are marked 'expired' and not run.
 #     Actions: become_primary, read_only_on, resume_replica (Local); promote (VPS).
 # Runs under lock "agent": one request at a time. Every event is a line in HA_DIR/ha-history.log.
-# Env (tests): HA_FAILBACK_CMD, HA_TAKEOVER_CMD, HA_PROMOTE_CMD, HA_NOW, HA_AGENT_LOCK_WAIT (30 s),
+# Env (tests): HA_FAILBACK_CMD, HA_TAKEOVER_CMD, HA_FREEZE_CMD, HA_PROMOTE_CMD, HA_NOW, HA_AGENT_LOCK_WAIT (30 s),
 # HA_GUARD_LOCK_WAIT (30 s).
 set -uo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -199,16 +201,20 @@ fi
 if [ "$SW_DRY" = 1 ]; then ha_log "DRY: record nonce $NONCE"; else echo "$NONCE" >> "$HA_DIR/nonces.log"; fi
 
 role="$(ha_role_get)"
+args=()
 case "$ACTION" in
   switch_to_local) want_site=vps; CMD="${HA_FAILBACK_CMD:-$HA_HERE/failback-to-local.sh}" ;;
   take_over)       want_site=local; CMD="${HA_TAKEOVER_CMD:-$HA_HERE/takeover-planned.sh}" ;;
+  freeze|unfreeze) want_site=vps; CMD="${HA_FREEZE_CMD:-$HA_HERE/freeze-vps.sh}"; args+=("--$ACTION") ;;
   *) reject "unknown action '$ACTION'" ;;
 esac
 [ "$HA_SITE" = "$want_site" ] && [ "$role" = primary ] \
   || reject "$ACTION is not valid on this site ($HA_SITE, role $role): it needs the $want_site server as primary"
 
 # --- Preflight (the same conditions the UI shows, re-evaluated here) ---------------------------------
-if [ "$ACTION" = switch_to_local ]; then
+if [ "$ACTION" = freeze ] || [ "$ACTION" = unfreeze ]; then
+  :   # freeze-vps.sh checks the frozen state and the locks itself (refusal = exit 1 with the reason)
+elif [ "$ACTION" = switch_to_local ]; then
   lr="$(ha_peer_sql "SELECT role FROM golden_ha.node_state WHERE id=1;" 2>/dev/null | head -n1)" \
     || reject "preflight: the Local database is not reachable through the tunnel"
   [ "$lr" = standby ] || reject "preflight: the Local role is '$lr', not standby"
@@ -228,7 +234,6 @@ fi
 # --- Run -------------------------------------------------------------------------------------------
 ha_log "$ACTION requested by $BY (nonce $NONCE): starting $(basename "$CMD")"
 sw_status running 0 "$ACTION accepted (requested by $BY)"
-args=()
 [ "$SW_DRY" = 1 ] && args+=(--dry-run)
 rc=0
 "$CMD" "${args[@]}" || rc=$?
@@ -236,8 +241,9 @@ ha_log "$ACTION finished with exit $rc"
 [ "$SW_DRY" = 1 ] && exit 0
 # 0 done, 1 refused or undone: the script reported it. Anything else (3 = stopped with no writer, or a
 # crash/kill) may have left maintenance on or no writable database.
-case "$rc" in
-  0|1) ;;
+case "$ACTION:$rc" in
+  *:0|*:1) ;;
+  freeze:2|unfreeze:2) ;;   # a failed step: freeze-vps.sh alerted and wrote the status itself
   *) ha_alert crit "$ACTION ended abnormally (exit $rc): check ha-status.json, ha-history.log, the role markers and the maintenance flag on both servers" ;;
 esac
 # The script normally writes the final state itself; fill it in if it did not (crash, refusal by hand).

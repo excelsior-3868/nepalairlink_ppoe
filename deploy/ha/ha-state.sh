@@ -72,8 +72,12 @@ lag="$(sed -n 's/^ *Seconds_Behind_Master: //p' <<<"$st" | head -1)"
 mt_reach=false; mt_order=""
 if order="$(mt_radius_order 2>/dev/null)"; then mt_reach=true; mt_order="$order"; fi
 
+# --- frozen flag (freeze-vps.sh): its mtime is when the VPS was frozen ---
+frozen_at=""
+[ -e "$HA_DIR/frozen" ] && { frozen_at="$(stat -c %Y "$HA_DIR/frozen" 2>/dev/null)" || frozen_at=now; }
+
 tmp="$HA_DIR/ha-state.json.tmp.$$"
-if ! SITE="$HA_SITE" ROLE="$role" PEER_ROLE="$peer_role" TUNNEL_UP="$tunnel_up" SINCE="$since" \
+if ! FROZEN_AT="$frozen_at" SITE="$HA_SITE" ROLE="$role" PEER_ROLE="$peer_role" TUNNEL_UP="$tunnel_up" SINCE="$since" \
      IO="$io" SQ="$sq" LAG="$lag" MT_REACH="$mt_reach" MT_ORDER="$mt_order" \
      TAKEOVER="$takeover" ORPHANS="$orphans" python3 -c '
 import json, os, time
@@ -114,7 +118,10 @@ if order and order[0] in ("local", "vps"):
 d = {"site": site, "role": role, "peer_role": peer_role, "primary": primary, "since": since,
      "replication": repl, "tunnel_up": E["TUNNEL_UP"] == "true",
      "mikrotik": {"reachable": E["MT_REACH"] == "true", "radius_order": order},
-     "last_takeover": last, "orphans": orphans, "generated_at": iso(time.time())}
+     "last_takeover": last, "orphans": orphans,
+     "frozen": E["FROZEN_AT"] != "",
+     "frozen_at": iso(time.time() if E["FROZEN_AT"] == "now" else E["FROZEN_AT"]) if E["FROZEN_AT"] else None,
+     "generated_at": iso(time.time())}
 print(json.dumps(d, separators=(",", ":")))
 ' > "$tmp"; then
   rm -f "$tmp"; ha_log "ha-state: could not build ha-state.json"; exit 1
