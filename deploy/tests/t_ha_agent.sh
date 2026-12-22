@@ -26,7 +26,7 @@ EOT
 _req() {
   local at; at="$(date -u -d "-${2:-5} seconds" +%Y-%m-%dT%H:%M:%SZ)"
   printf '{"action":"%s","requested_by":"admin","requested_at":"%s","nonce":"%s"}\n' "$1" "$at" "${3:-$_NONCE}" \
-    > "$HA_DIR/ha-request.json"
+    > "$HA_DIR/requests/ha-request.json"
 }
 _agent_run() { local rc=0; bash "$AGENT" "$@" >"$TMP/agent.out" 2>&1 </dev/null || rc=$?; echo "$rc" > "$TMP/agent.rc"; return 0; }
 # A rejected request: status failed with the reason, nothing run, request file moved aside.
@@ -34,7 +34,7 @@ _assert_rejected() { # reason-substring
   assert_eq "$(_status_field state)" failed
   assert_contains "$(_status_field message)" "$1"
   assert_not_contains "$(_ol)" "fake-"
-  [ ! -e "$HA_DIR/ha-request.json" ] || { echo "    request file left in place"; return 1; }
+  [ ! -e "$HA_DIR/requests/ha-request.json" ] || { echo "    request file left in place"; return 1; }
   assert_file "$HA_DIR/ha-request.last.json"
   assert_contains "$(cat "$HA_DIR/ha-history.log")" "rejected"
 }
@@ -58,9 +58,27 @@ test_agent_rejects_unknown_action() {
 }
 test_agent_rejects_malformed_request() {
   _agent_env vps primary
-  echo 'not json' > "$HA_DIR/ha-request.json"
+  echo 'not json' > "$HA_DIR/requests/ha-request.json"
   _agent_run
   _assert_rejected "malformed"
+}
+test_agent_rejects_symlink_request() {
+  _agent_env vps primary
+  echo 'secret' > "$TMP/target.json"
+  ln -s "$TMP/target.json" "$HA_DIR/requests/ha-request.json"
+  _agent_run
+  assert_eq "$(_status_field state)" failed
+  assert_contains "$(_status_field message)" "not a regular file"
+  assert_not_contains "$(_ol)" "fake-"
+  [ ! -e "$HA_DIR/requests/ha-request.json" ] && [ ! -L "$HA_DIR/requests/ha-request.json" ]
+  assert_eq "$(cat "$TMP/target.json")" secret
+}
+test_agent_rejects_directory_request() {
+  _agent_env vps primary
+  mkdir "$HA_DIR/requests/ha-request.json"
+  _agent_run
+  assert_contains "$(_status_field message)" "not a regular file"
+  rmdir "$HA_DIR/requests/ha-request.json" 2>/dev/null || true
 }
 test_agent_rejects_switch_to_local_on_local_site() {
   _agent_env local primary; _req switch_to_local
@@ -104,11 +122,11 @@ test_agent_runs_failback_and_records_nonce() {
   assert_contains "$(_ol)" "fake-failback  nonce=$_NONCE"
   assert_eq "$(cat "$HA_DIR/nonces.log")" "$_NONCE"
   assert_eq "$(_status_field state)" done
-  [ ! -e "$HA_DIR/ha-request.json" ]
+  [ ! -e "$HA_DIR/requests/ha-request.json" ]
   assert_file "$HA_DIR/ha-request.last.json"
   assert_contains "$(cat "$HA_DIR/ha-history.log")" "switch_to_local requested by admin"
   # The same file again: rejected as a replay.
-  mv "$HA_DIR/ha-request.last.json" "$HA_DIR/ha-request.json"
+  mv "$HA_DIR/ha-request.last.json" "$HA_DIR/requests/ha-request.json"
   _agent_run
   assert_contains "$(_status_field message)" "nonce already used"
   assert_eq "$(grep -c fake-failback "$TMP/order.log")" 1
@@ -163,7 +181,7 @@ test_agent_busy_lock_leaves_status_alone() {
   exec 8>&-
   assert_eq "$(_status_field nonce)" other
   assert_not_contains "$(_ol)" "fake-"
-  [ ! -e "$HA_DIR/ha-request.json" ]
+  [ ! -e "$HA_DIR/requests/ha-request.json" ]
   assert_contains "$(cat "$HA_DIR/ha-history.log")" "busy"
 }
 test_agent_dry_run_runs_script_dry_and_records_nothing() {
@@ -172,7 +190,7 @@ test_agent_dry_run_runs_script_dry_and_records_nothing() {
   assert_contains "$(_ol)" "fake-failback --dry-run"
   [ ! -e "$HA_DIR/nonces.log" ]
   [ ! -e "$HA_DIR/ha-status.json" ]
-  assert_file "$HA_DIR/ha-request.json"
+  assert_file "$HA_DIR/requests/ha-request.json"
   assert_contains "$(cat "$TMP/agent.out")" DRY
 }
 
@@ -299,7 +317,7 @@ test_peer_requests_dry_run_changes_nothing() {
 }
 test_agent_units() {
   p="$REPO_ROOT/deploy/ha/systemd/golden-ha-agent.path"; s="$REPO_ROOT/deploy/ha/systemd/golden-ha-agent.service"
-  assert_contains "$(cat "$p")" "PathChanged=/var/lib/golden-ha/ha-request.json"
+  assert_contains "$(cat "$p")" "PathChanged=/var/lib/golden-ha/requests/ha-request.json"
   assert_contains "$(cat "$p")" "Unit=golden-ha-agent.service"
   assert_contains "$(cat "$s")" "Type=oneshot"
   assert_contains "$(cat "$s")" "ExecStart=/opt/golden-ha/deploy/ha/ha-agent.sh"

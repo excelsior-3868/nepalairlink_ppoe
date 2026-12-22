@@ -22,6 +22,7 @@ class HighAvailabilityTest extends TestCase
         parent::setUp();
         $this->dir = sys_get_temp_dir().'/ha-api-test-'.bin2hex(random_bytes(4));
         mkdir($this->dir);
+        mkdir($this->dir.'/requests');
         config(['services.golden_ha.dir' => $this->dir]);
 
         // golden_ha lives only on the VPS; tests use an in-memory stand-in.
@@ -37,9 +38,12 @@ class HighAvailabilityTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (glob($this->dir.'/*') ?: [] as $f) {
-            @unlink($f);
+        foreach (array_merge(glob($this->dir.'/*') ?: [], glob($this->dir.'/requests/{,.}*', GLOB_BRACE) ?: []) as $f) {
+            if (is_file($f)) {
+                @unlink($f);
+            }
         }
+        @rmdir($this->dir.'/requests');
         @rmdir($this->dir);
         parent::tearDown();
     }
@@ -102,14 +106,14 @@ class HighAvailabilityTest extends TestCase
             ->postJson('/api/ha/requests', $this->body(['confirm' => 'TAKE OVER']))->assertStatus(422);
         $this->actingAs($this->admin(), 'sanctum')
             ->postJson('/api/ha/requests', $this->body(['confirm' => 'switch to local']))->assertStatus(422);
-        $this->assertFileDoesNotExist($this->dir.'/ha-request.json');
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
     }
 
     public function test_request_rejects_bad_totp(): void
     {
         $this->actingAs($this->admin(), 'sanctum')
             ->postJson('/api/ha/requests', $this->body(['code' => 'abcdef']))->assertStatus(422);
-        $this->assertFileDoesNotExist($this->dir.'/ha-request.json');
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
     }
 
     public function test_request_rejects_user_without_totp_secret(): void
@@ -123,16 +127,38 @@ class HighAvailabilityTest extends TestCase
         $admin = $this->admin();
         $admin->forceFill(['totp_last_step' => intdiv(time(), 30)])->save();
         $this->actingAs($admin, 'sanctum')->postJson('/api/ha/requests', $this->body())->assertStatus(422);
-        $this->assertFileDoesNotExist($this->dir.'/ha-request.json');
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
     }
 
     public function test_request_conflict_while_running(): void
     {
-        file_put_contents($this->dir.'/ha-status.json', json_encode(['state' => 'running']));
+        file_put_contents($this->dir.'/ha-status.json', json_encode(['state' => 'running', 'updated_at' => now()->subMinutes(5)->format('Y-m-d\TH:i:sO')]));
         $admin = $this->admin();
         $this->actingAs($admin, 'sanctum')->postJson('/api/ha/requests', $this->body())->assertStatus(409);
-        $this->assertFileDoesNotExist($this->dir.'/ha-request.json');
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
         $this->assertNull($admin->fresh()->totp_last_step);
+    }
+
+    public function test_stale_running_status_does_not_block_and_is_flagged(): void
+    {
+        $admin = $this->admin();
+        foreach ([now()->subMinutes(31)->format('Y-m-d\TH:i:sO'), 'garbage'] as $i => $at) {
+            file_put_contents($this->dir.'/ha-status.json', json_encode(['state' => 'running', 'updated_at' => $at]));
+            $this->actingAs($admin, 'sanctum')->getJson('/api/ha/state')->assertOk()->assertJsonPath('data.status.stale', true);
+        }
+        file_put_contents($this->dir.'/ha-status.json', json_encode(['state' => 'running', 'updated_at' => now()->subMinutes(5)->format('Y-m-d\TH:i:sO')]));
+        $this->actingAs($admin, 'sanctum')->getJson('/api/ha/state')->assertOk()->assertJsonMissingPath('data.status.stale');
+
+        file_put_contents($this->dir.'/ha-status.json', json_encode(['state' => 'running', 'updated_at' => now()->subMinutes(31)->format('Y-m-d\TH:i:sO')]));
+        $this->actingAs($admin, 'sanctum')->postJson('/api/ha/requests', $this->body())->assertStatus(202);
+        $this->assertFileExists($this->dir.'/requests/ha-request.json');
+    }
+
+    public function test_request_never_writes_outside_requests_dir(): void
+    {
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->body())->assertStatus(202);
+        $this->assertFileDoesNotExist($this->dir.'/ha-request.json');
+        $this->assertSame([], glob($this->dir.'/.ha-request.*') ?: []);
     }
 
     public function test_request_writes_file_with_nonce_and_user(): void
@@ -142,7 +168,7 @@ class HighAvailabilityTest extends TestCase
         $this->actingAs($admin, 'sanctum')
             ->postJson('/api/ha/requests', $this->body(['action' => 'take_over', 'confirm' => 'TAKE OVER', 'code' => $code]))
             ->assertStatus(202);
-        $raw = file_get_contents($this->dir.'/ha-request.json');
+        $raw = file_get_contents($this->dir.'/requests/ha-request.json');
         $j = json_decode($raw, true);
         $this->assertSame(['action', 'nonce', 'requested_at', 'requested_by'], $this->sortedKeys($j));
         $this->assertSame('take_over', $j['action']);
@@ -151,7 +177,7 @@ class HighAvailabilityTest extends TestCase
         $this->assertMatchesRegularExpression('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)$/', $j['requested_at']);
         $this->assertStringNotContainsString($code, $raw);
         $this->assertStringNotContainsString('TAKE OVER', $raw);
-        $this->assertSame([], glob($this->dir.'/*.tmp*') ?: []);
+        $this->assertSame([], glob($this->dir.'/requests/.ha-request.*') ?: []);
         $this->assertNotNull($admin->fresh()->totp_last_step);
     }
 

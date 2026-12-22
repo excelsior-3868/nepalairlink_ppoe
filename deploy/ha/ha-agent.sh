@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Golden HA host agent (spec 6d), both servers, root.
 #   ha-agent.sh [--dry-run]
-#     Carries out HA_DIR/ha-request.json (written by the web UI; started by golden-ha-agent.path):
+#     Carries out HA_DIR/requests/ha-request.json (written by the web UI; started by golden-ha-agent.path):
 #     {"action":"switch_to_local"|"take_over","requested_by":..,"requested_at":"<ISO8601>","nonce":"<uuid>"}
 #     The file is moved to ha-request.last.json first. Rejected (reason in ha-status.json, state failed)
 #     when malformed, older than 120 s, its nonce is in HA_DIR/nonces.log, the action is unknown or not
@@ -140,26 +140,38 @@ peer_requests() {
 # ====================================================================================================
 # Request file
 # ====================================================================================================
-REQ="$HA_DIR/ha-request.json"
+# The drop dir is the only place the web app can write (HA_DIR itself is not app-writable); the file is
+# moved into the root-owned HA_DIR before it is parsed.
+REQ="$HA_DIR/requests/ha-request.json"
 LAST="$HA_DIR/ha-request.last.json"
-[ -e "$REQ" ] || exit 0
+[ -e "$REQ" ] || [ -L "$REQ" ] || exit 0
 
 if ! ha_lock_wait agent "${HA_AGENT_LOCK_WAIT:-30}"; then
   # Another switch runs (the UI refuses new requests while ha-status.json says running): its status
   # is left alone.
   ha_log "request ignored: another HA operation is running (agent busy)"
-  [ "$SW_DRY" = 1 ] || mv -f "$REQ" "$LAST"
+  [ "$SW_DRY" = 1 ] || mv -f "$REQ" "$LAST" || true
   exit 0
 fi
-[ -e "$REQ" ] || exit 0
-src="$REQ"
-if [ "$SW_DRY" = 0 ]; then mv -f "$REQ" "$LAST" || exit 1; src="$LAST"; fi   # so the path unit cannot loop
+[ -e "$REQ" ] || [ -L "$REQ" ] || exit 0
 
 reject() {
   ha_log "request rejected: $1"
   sw_status failed 0 "request rejected: $1"
   exit 0
 }
+# The app owns the drop dir: only a plain regular file is ever read (never a symlink, directory or device).
+_not_plain() { [ -L "$1" ] || [ ! -f "$1" ]; }
+if _not_plain "$REQ"; then
+  if [ "$SW_DRY" = 0 ]; then rm -f -- "$REQ" 2>/dev/null || true; fi
+  HA_NONCE=""; reject "request is not a regular file"
+fi
+src="$REQ"
+if [ "$SW_DRY" = 0 ]; then
+  mv -f "$REQ" "$LAST" || exit 1; src="$LAST"   # so the path unit cannot loop
+  # the app could swap the name between the check and the move: check what actually landed
+  if _not_plain "$LAST"; then rm -f -- "$LAST" 2>/dev/null || true; HA_NONCE=""; reject "request is not a regular file"; fi
+fi
 
 # action, requested_by, age in seconds, nonce (tab-separated); exit 1 when malformed.
 parsed="$(python3 -c 'import datetime,json,re,sys,time

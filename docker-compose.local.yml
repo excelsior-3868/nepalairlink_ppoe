@@ -116,8 +116,9 @@ services:
     volumes:
       - radius_shared:/var/lib/airlink-radius
       - radius_logs:/var/log/freeradius:ro
-      # HA host-agent files (state/status/history, ha-request.json); read-write so the API can queue a switch
-      - ${HA_DIR:-./ha}:/var/lib/golden-ha
+      # HA host-agent files (state/status/history, ha-request.json); read-only, except the requests/ drop dir where the API queues a switch
+      - ${HA_DIR:-./ha}:/var/lib/golden-ha:ro
+      - ${HA_DIR:-./ha}/requests:/var/lib/golden-ha/requests
     networks:
       - default
       - golden_link

@@ -226,7 +226,7 @@ ha_env_write() {
 }
 
 render_agent_path() {
-  sed "s|^PathChanged=.*|PathChanged=$(ha_dir_for_site)/ha-request.json|" "$HA_HERE/systemd/golden-ha-agent.path"
+  sed "s|^PathChanged=.*|PathChanged=$(ha_dir_for_site)/requests/ha-request.json|" "$HA_HERE/systemd/golden-ha-agent.path"
 }
 
 render_cron() {
@@ -298,6 +298,9 @@ install_ha_dir() {
   run install -d -m 2750 -o root -g www-data "$R$dir"
   run chgrp -R www-data "$R$dir"
   run chmod -R g+rX "$R$dir"
+  # The one app-writable place: the web UI drops ha-request.json here (HA_DIR itself stays 2750, so a
+  # compromised app cannot touch the role marker, locks, nonces or switch state).
+  run install -d -m 2770 -o root -g www-data "$R$dir/requests"
   # Compose project: HA_COMPOSE_ENV, else COMPOSE_DIR of an existing ha.env (this script may run from the
   # installed copy), else the checkout this script belongs to. A staged install keeps it under the root.
   local cdir=""

@@ -136,8 +136,9 @@ services:
       # radius.log for ALL tenants, so Golden admins can see other tenants'
       # usernames in that tab. A per-tenant linelog would fix that.
       - radius_logs:/var/log/freeradius:ro
-      # HA host-agent files (state/status/history, ha-request.json); read-write so the API can queue a switch
-      - ${HA_DIR:-./ha}:/var/lib/golden-ha
+      # HA host-agent files (state/status/history, ha-request.json); read-only, except the requests/ drop dir where the API queues a switch
+      - ${HA_DIR:-./ha}:/var/lib/golden-ha:ro
+      - ${HA_DIR:-./ha}/requests:/var/lib/golden-ha/requests
     networks:
       - default
       - golden_link

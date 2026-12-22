@@ -4,7 +4,7 @@ Description=Watch for Golden HA switch requests from the web UI
 [Path]
 # Default HA_DIR of the VPS. install-ha.sh renders this line to the site's HA_DIR (Local differs).
 # PathChanged also fires on the UI's atomic rename into place (IN_MOVED_TO).
-PathChanged=/var/lib/golden-ha/ha-request.json
+PathChanged=/var/lib/golden-ha/requests/ha-request.json
 Unit=golden-ha-agent.service
 
 [Install]

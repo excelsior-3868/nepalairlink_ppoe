@@ -192,6 +192,8 @@ test_install_dry_run_lists_all_units_for_site() {
   assert_not_contains "$out" "golden-ha-watch"
   assert_not_contains "$out" "golden-standby"
   assert_not_contains "$out" "nginx"
+  assert_contains "$out" "install -d -m 2750 -o root -g www-data /data/golden_billing/ha"
+  assert_contains "$out" "install -d -m 2770 -o root -g www-data /data/golden_billing/ha/requests"
   out="$(_inst --site vps)"
   for u in golden-link golden-role-guard.timer golden-repl-monitor.timer golden-ha-agent.path golden-ha-state.timer \
            golden-ha-watch.timer golden-ha-watch.service; do
@@ -233,12 +235,12 @@ test_install_renders_cron() {
 }
 test_install_renders_agent_path_with_ha_dir() {
   out="$(bash "$INSTALL_HA" --site local --render agent-path)"
-  assert_contains "$out" "PathChanged=/data/golden_billing/ha/ha-request.json"
+  assert_contains "$out" "PathChanged=/data/golden_billing/ha/requests/ha-request.json"
   assert_not_contains "$out" "/var/lib/golden-ha"
   out="$(bash "$INSTALL_HA" --site vps --render agent-path)"
-  assert_contains "$out" "PathChanged=/var/lib/golden-ha/ha-request.json"
+  assert_contains "$out" "PathChanged=/var/lib/golden-ha/requests/ha-request.json"
   out="$(HA_DIR_OVERRIDE=/srv/x/ha bash "$INSTALL_HA" --site vps --render agent-path)"
-  assert_contains "$out" "PathChanged=/srv/x/ha/ha-request.json"
+  assert_contains "$out" "PathChanged=/srv/x/ha/requests/ha-request.json"
 }
 test_install_ha_env_example_is_placeholder_only() {
   ex="$REPO_ROOT/deploy/ha/ha.env.example"
@@ -327,7 +329,10 @@ test_install_never_touches_the_host() {
   assert_eq "$(stat -c %a "$HA_INSTALL_ROOT/etc/golden-ha/ha.env")" 600
   [ -f "$HA_INSTALL_ROOT/etc/nginx/golden-standby.conf" ]
   [ -f "$HA_INSTALL_ROOT/opt/golden-ha/deploy/lib/common.sh" ]
-  grep -q 'PathChanged=/data/golden_billing/ha/ha-request.json' "$HA_INSTALL_ROOT/etc/systemd/system/golden-ha-agent.path"
+  grep -q 'PathChanged=/data/golden_billing/ha/requests/ha-request.json' "$HA_INSTALL_ROOT/etc/systemd/system/golden-ha-agent.path"
+  # HA_DIR is not app-writable; only the requests drop dir is
+  assert_eq "$(stat -c %a "$HA_INSTALL_ROOT/data/golden_billing/ha")" 2750
+  assert_eq "$(stat -c %a "$HA_INSTALL_ROOT/data/golden_billing/ha/requests")" 2770
   assert_eq "$(_host_snapshot)" "$before"
 }
 

@@ -90,3 +90,13 @@ test_ha_cnf_files_have_required_options() {
   assert_contains "$(cat "$REPO_ROOT/docker/mariadb/conf.d/golden-primary.cnf")" server_id=10
   assert_contains "$(cat "$REPO_ROOT/docker/mariadb/conf.d/golden-replica.cnf")" server_id=20
 }
+
+test_compose_app_ha_dir_readonly_with_requests_drop_dir() {
+  for f in docker-compose.local.yml docker-compose.golden.yml; do
+    assert_contains "$(cat "$REPO_ROOT/$f")" '- ${HA_DIR:-./ha}:/var/lib/golden-ha:ro'
+    assert_contains "$(cat "$REPO_ROOT/$f")" '- ${HA_DIR:-./ha}/requests:/var/lib/golden-ha/requests'
+    assert_contains "$(cat "$REPO_ROOT/$f")" 'GOLDEN_HA_DIR: /var/lib/golden-ha'
+    assert_not_contains "$(cat "$REPO_ROOT/$f")" '${HA_DIR:-./ha}:/var/lib/golden-ha
+'
+  done
+}

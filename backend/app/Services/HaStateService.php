@@ -2,9 +2,13 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Carbon;
+
 /** Reads the files the HA host agent writes (state, status, history) and writes switch requests. */
 class HaStateService
 {
+    private const STALE_MINUTES = 30;
+
     public const NOT_INSTALLED = 'HA agent not installed on this server';
 
     public function dir(): string
@@ -19,6 +23,9 @@ class HaStateService
         $status = $this->readJson('ha-status.json');
         $history = $this->tail('ha-history.log', 50);
 
+        if ($status !== null && $this->isRunningStatus($status) && $this->isStale($status)) {
+            $status['stale'] = true;
+        }
         $out = ['state' => $state, 'status' => $status, 'history' => $history];
         if ($state === null) {
             $out['message'] = self::NOT_INSTALLED;
@@ -29,13 +36,39 @@ class HaStateService
 
     public function isRunning(): bool
     {
-        return ($this->readJson('ha-status.json')['state'] ?? null) === 'running';
+        $status = $this->readJson('ha-status.json');
+
+        return $status !== null && $this->isRunningStatus($status) && ! $this->isStale($status);
     }
 
-    /** Atomic: temp file in the same directory, then rename() (which also triggers the path unit). */
+    private function isRunningStatus(array $status): bool
+    {
+        return ($status['state'] ?? null) === 'running';
+    }
+
+    /** A "running" status not updated for 30 minutes (or with an unparsable updated_at) is a dead run; the agent lock still serialises real ones. */
+    private function isStale(array $status): bool
+    {
+        $at = $status['updated_at'] ?? null;
+        if (! is_string($at)) {
+            return true;
+        }
+        try {
+            $t = Carbon::createFromFormat('Y-m-d\TH:i:sO', $at);
+        } catch (\Throwable) {
+            return true;
+        }
+
+        return $t === false || $t->lt(now()->subMinutes(self::STALE_MINUTES));
+    }
+
+    /**
+     * Atomic: temp file in the drop dir, then rename() (which also triggers the path unit). Only the
+     * requests/ subdirectory is writable for the app; the HA dir itself is mounted read-only.
+     */
     public function writeRequest(array $request): void
     {
-        $dir = $this->dir();
+        $dir = $this->dir().'/requests';
         $tmp = tempnam($dir, '.ha-request.');
         if ($tmp === false) {
             throw new \RuntimeException('cannot create request file');

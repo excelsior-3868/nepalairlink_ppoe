@@ -152,7 +152,7 @@ _rule() { # file count glob rc [output]
 
 # _ha_test_env <site> <marker>: ha.env for the switch tests (fast polls, no waiting anywhere).
 _ha_test_env() {
-  export HA_DIR="$TMP/ha"; mkdir -p "$HA_DIR"
+  export HA_DIR="$TMP/ha"; mkdir -p "$HA_DIR/requests"
   cat > "$TMP/ha.env" <<EOT
 HA_SITE=$1
 HA_DIR=$HA_DIR
