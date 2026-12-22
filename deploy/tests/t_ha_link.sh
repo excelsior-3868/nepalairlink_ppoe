@@ -1,8 +1,8 @@
-HA_DIR="$REPO_ROOT/deploy/ha"
-INSTALL_HA="$HA_DIR/install-ha.sh"
+HA_SRC_DIR="$REPO_ROOT/deploy/ha"   # the source tree (never HA_DIR: that is a state dir the scripts write)
+INSTALL_HA="$HA_SRC_DIR/install-ha.sh"
 
 test_link_unit_has_exact_forwards() {
-  u="$HA_DIR/systemd/golden-link.service"
+  u="$HA_SRC_DIR/systemd/golden-link.service"
   grep -qF -- '-R 172.30.0.1:3307:172.21.0.2:3306' "$u"
   grep -qF -- '-R 127.0.0.1:2223:127.0.0.1:22' "$u"
   grep -qF -- '-L 172.21.0.1:3308:172.30.0.2:3306' "$u"
@@ -13,7 +13,7 @@ test_link_unit_has_exact_forwards() {
   grep -qF 'StartLimitIntervalSec=0' "$u"
 }
 test_link_unit_exits_on_forward_failure() {
-  u="$HA_DIR/systemd/golden-link.service"
+  u="$HA_SRC_DIR/systemd/golden-link.service"
   grep -qF 'ExitOnForwardFailure=yes' "$u"
   grep -qF 'ServerAliveInterval=15' "$u"
   grep -qF 'ServerAliveCountMax=3' "$u"
@@ -21,7 +21,7 @@ test_link_unit_exits_on_forward_failure() {
   grep -qF 'RestartSec=10' "$u"
 }
 test_sshd_snippet_limits_listen_and_open() {
-  s="$HA_DIR/vps/sshd-golden-link.conf"
+  s="$HA_SRC_DIR/vps/sshd-golden-link.conf"
   grep -qF 'Match User golden-link' "$s"
   grep -qF 'PermitListen 172.30.0.1:3307 127.0.0.1:2223' "$s"
   grep -qF 'PermitOpen 172.30.0.2:3306' "$s"
@@ -33,7 +33,7 @@ test_sshd_snippet_passes_sshd_t() {
   if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then echo "    note: sshd not found, skipping"; return 0; fi
   local sshd; sshd="$(command -v sshd || echo /usr/sbin/sshd)"
   ssh-keygen -q -t ed25519 -N '' -f "$TMP/hostkey"
-  printf 'HostKey %s\nInclude %s\n' "$TMP/hostkey" "$HA_DIR/vps/sshd-golden-link.conf" > "$TMP/sshd_config"
+  printf 'HostKey %s\nInclude %s\n' "$TMP/hostkey" "$HA_SRC_DIR/vps/sshd-golden-link.conf" > "$TMP/sshd_config"
   "$sshd" -t -f "$TMP/sshd_config"
 }
 test_install_link_vps_dry_run_opens_3307_only_on_bridge() {
@@ -101,8 +101,8 @@ test_install_link_vps_rejects_pubkey_with_options() {
   assert_fails bash "$INSTALL_HA" --site vps --dry-run --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub"
 }
 test_sshd_snippet_hardening_and_unit_ordering() {
-  s="$HA_DIR/vps/sshd-golden-link.conf"
+  s="$HA_SRC_DIR/vps/sshd-golden-link.conf"
   for d in 'PermitTTY no' 'X11Forwarding no' 'AllowAgentForwarding no' 'AuthenticationMethods publickey' 'KbdInteractiveAuthentication no'; do grep -qF "$d" "$s"; done
-  grep -qF 'After=network-online.target docker.service' "$HA_DIR/systemd/golden-link.service"
-  grep -qF 'Wants=network-online.target' "$HA_DIR/systemd/golden-link.service"
+  grep -qF 'After=network-online.target docker.service' "$HA_SRC_DIR/systemd/golden-link.service"
+  grep -qF 'Wants=network-online.target' "$HA_SRC_DIR/systemd/golden-link.service"
 }

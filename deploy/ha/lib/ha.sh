@@ -9,12 +9,32 @@ _HA_REQUIRED_KEYS="HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER MT_U
 # Keys whose installer placeholder (@NAME@) must have been replaced by a real value before any script runs.
 _HA_SECRET_KEYS="MT_USER MT_PASS MT_PINNED_KEY HA_ADMIN_PASSWORD REPL_GOLDEN_PASSWORD RESYNC_GOLDEN_PASSWORD"
 
+# Test fence (HA_TESTING=1, set by deploy/tests/run.sh): the env file and HA_DIR must lie under the test's
+# temp root ($TMP, else ${TMPDIR:-/tmp}); never /etc/golden-ha, /var/lib/golden-ha, /data/... or the repo.
+# Every script loads its env through ha_load_env, so a stray HA_DIR or ha.env fails before any change.
+_ha_test_root() { realpath -m "${TMP:-${TMPDIR:-/tmp}}"; }
+# _ha_test_fence <what> <path>: under HA_TESTING=1, exit 1 unless <path> is a non-root path under the test root.
+_ha_test_fence() {
+  [ "${HA_TESTING:-}" = 1 ] || return 0
+  local root p
+  root="$(_ha_test_root)"
+  case "$2" in ""|/) echo "ha: test context (HA_TESTING=1): $1 is '${2}': refusing" >&2; exit 1 ;; esac
+  p="$(realpath -m "$2")"
+  case "$p" in
+    "$root"/*) [ "$root" != / ] && return 0 ;;
+  esac
+  echo "ha: test context (HA_TESTING=1): $1 $2 is outside the test root $root: refusing" >&2
+  exit 1
+}
+
 # ha_load_env [file]: load the HA env file and export its values; fails naming the first missing key,
 # an unfilled @PLACEHOLDER@, or (VPS) a missing COMPOSE_FILE.
 ha_load_env() {
   local file="${1:-/etc/golden-ha/ha.env}" k
+  _ha_test_fence "env file" "$file"
   [ -r "$file" ] || { echo "ha: cannot read env file $file" >&2; return 1; }
   set -a; . "$file"; set +a
+  _ha_test_fence HA_DIR "${HA_DIR:-}"
   for k in $_HA_REQUIRED_KEYS; do
     [ -n "${!k:-}" ] || { echo "ha: missing key $k in $file" >&2; return 1; }
   done
@@ -56,6 +76,7 @@ ha_role_get() {
 }
 
 ha_role_set() {
+  _ha_test_fence HA_DIR "${HA_DIR:-}"
   case "$1" in
     primary|secondary|fenced|resyncing|standby) ;;
     *) echo "ha: invalid role '$1'" >&2; return 1 ;;
@@ -66,6 +87,7 @@ ha_role_set() {
 
 # ha_lock <name>: non-blocking lock held for the life of the calling shell (or until ha_unlock).
 ha_lock() {
+  _ha_test_fence HA_DIR "${HA_DIR:-}"
   local fd
   exec {fd}>"$HA_DIR/$1.lock" || return 1
   flock -n "$fd" || { exec {fd}>&-; return 1; }

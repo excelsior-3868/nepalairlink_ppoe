@@ -260,3 +260,58 @@ test_ha_peer_slave_status_keeps_column_names() {
   assert_contains "$(cat "$TMP/docker.stdin")" 'SHOW SLAVE STATUS\G'
   assert_eq "$(cat "$TMP/docker.env")" "MYSQL_PWD=adminpw"
 }
+
+# ---- test fence: under HA_TESTING=1 nothing outside the test temp dir is ever loaded or written ----------
+_fence_env() { # <ha_dir>: an otherwise valid ha.env in $TMP
+  cat > "$TMP/fence.env" <<EOT
+HA_SITE=local
+HA_DIR=$1
+COMPOSE_DIR=$TMP/compose
+DB_CONTAINER=golden-db
+RADIUS_CONTAINER=golden-radius
+MT_URL=https://10.0.0.1
+MT_USER=ha
+MT_PASS=secret
+MT_PINNED_KEY=abc123
+EOT
+}
+test_lib_fence_refuses_real_ha_dir_and_env_before_any_change() {
+  [ "$HA_TESTING" = 1 ]
+  local d rc out before
+  before="$(git -C "$REPO_ROOT" status --porcelain deploy/ha)"
+  for d in /var/lib/golden-ha /data/golden_billing/ha "$REPO_ROOT/deploy/ha" / "" "$TMP/../elsewhere"; do
+    _fence_env "$d"
+    rc=0; out="$(bash -c '. "$1/deploy/ha/lib/ha.sh"; ha_load_env "$2"; echo LOADED; ha_role_set primary; echo WROTE' _ "$REPO_ROOT" "$TMP/fence.env" 2>&1)" || rc=$?
+    assert_eq "$rc" 1 "(HA_DIR=$d)"
+    assert_contains "$out" "test context (HA_TESTING=1)" "(HA_DIR=$d)"
+    assert_not_contains "$out" "LOADED"
+  done
+  # helpers that write HA_DIR directly are fenced too (no ha_load_env in between)
+  for f in "ha_role_set primary" "ha_lock agent"; do
+    rc=0; out="$(HA_DIR=/var/lib/golden-ha bash -c '. "$1/deploy/ha/lib/ha.sh"; '"$f"'; echo WROTE' _ "$REPO_ROOT" 2>&1)" || rc=$?
+    assert_eq "$rc" 1 "($f)"; assert_not_contains "$out" WROTE
+    rc=0; out="$(HA_DIR="$REPO_ROOT/deploy/ha" bash -c '. "$1/deploy/ha/lib/ha.sh"; '"$f"'; echo WROTE' _ "$REPO_ROOT" 2>&1)" || rc=$?
+    assert_eq "$rc" 1 "($f repo)"; assert_not_contains "$out" WROTE
+  done
+  # the real env file is never read, even when it exists
+  rc=0; out="$(bash -c '. "$1/deploy/ha/lib/ha.sh"; ha_load_env /etc/golden-ha/ha.env; echo LOADED' _ "$REPO_ROOT" 2>&1)" || rc=$?
+  assert_eq "$rc" 1; assert_contains "$out" "env file /etc/golden-ha/ha.env is outside the test root"
+  # a whole script stops there too
+  _fence_env /var/lib/golden-ha
+  rc=0; HA_ENV="$TMP/fence.env" bash "$REPO_ROOT/deploy/ha/role-guard.sh" >"$TMP/g.out" 2>&1 || rc=$?
+  assert_eq "$rc" 1; assert_contains "$(cat "$TMP/g.out")" "test context"
+  [ ! -e "$REPO_ROOT/deploy/ha/role" ] && [ ! -e "$REPO_ROOT/deploy/ha/agent.lock" ]
+  assert_eq "$(git -C "$REPO_ROOT" status --porcelain deploy/ha)" "$before"
+  # inside the temp dir it works
+  mkdir -p "$TMP/ha"; _fence_env "$TMP/ha"
+  out="$(bash -c '. "$1/deploy/ha/lib/ha.sh"; ha_load_env "$2" && ha_role_set primary && echo OK' _ "$REPO_ROOT" "$TMP/fence.env" 2>&1)"
+  assert_contains "$out" OK; assert_eq "$(cat "$TMP/ha/role")" primary
+}
+test_run_sh_drops_inherited_ha_env() {
+  # the harness itself: HA_* from the calling shell never reaches a test
+  [ -z "${HA_DIR:-}" ] || { echo "    HA_DIR leaked: $HA_DIR"; return 1; }
+  [ -z "${HA_ENV_FILE:-}" ]
+  assert_eq "$HA_ENV" "$TMP/ha.env"
+  assert_eq "$HA_TESTING" 1
+  [ -z "${HA_SRC_DIR:-}" ] || [ "$HA_SRC_DIR" = "$REPO_ROOT/deploy/ha" ]
+}
