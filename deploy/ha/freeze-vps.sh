@@ -3,7 +3,8 @@
 # for a "freeze" / "unfreeze" request, or by hand.
 # Usage: freeze-vps.sh --freeze|--unfreeze [--dry-run]
 #   --freeze
-#     1 HA_DIR/frozen flag (the staff UI goes read-only first)
+#     1 HA_DIR/frozen flag (the staff UI goes read-only first); its content records the guard timer's state
+#       before the freeze: "guard_timer_was=enabled|disabled"
 #     2 systemctl disable --now golden-role-guard.timer (with the marker primary it would restart step 3)
 #     3 compose stop queue scheduler nms golden-jobs (nms carries the OLT VPN)
 #     4 the cron lines for ovpn-health, correlate_cpe_serials and sync_ont_optical get a "#FREEZE " prefix:
@@ -12,8 +13,9 @@
 #       flag present
 #   --unfreeze
 #     1 "#FREEZE " prefixes removed (nothing else); 2 flag removed; 3 systemctl enable --now
-#     golden-role-guard.timer (the guard, marker primary, starts the services: reported, not awaited);
-#     4 verify: no "#FREEZE " line left, timer enabled, flag gone
+#     golden-role-guard.timer, only when the flag says it was enabled before the freeze (no or unreadable
+#     record = enabled); the guard, marker primary, then starts the services: reported, not awaited;
+#     4 verify: no "#FREEZE " line left, timer enabled (when restored), flag gone
 # Never touches RADIUS, the MikroTik, an OLT or the database read_only flag.
 # Holds lock "switch" (and, for a freeze, "role-guard") for the whole run. Writes ha-status.json and
 # ha-history.log like the planned switches. No undo: a failed freeze leaves the flag, so Unfreeze reverts
@@ -135,6 +137,12 @@ cron_count() {
 
 timer_state() { systemctl is-enabled "$TIMER" 2>/dev/null | head -n1; }
 
+# write_flag <content>: the flag, written whole (temp + mv), mode 644 (ha-state and the web read it).
+write_flag() {
+  local tmp="$FLAG.tmp.$$"
+  printf '%s\n' "$1" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$FLAG" || { rm -f "$tmp"; return 1; }
+}
+
 # --- preflight ---------------------------------------------------------------------------------------
 [ "$HA_SITE" = vps ] || refuse "HA_SITE=$HA_SITE (VPS only)"
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"
@@ -153,7 +161,8 @@ fi
 # --- freeze ------------------------------------------------------------------------------------------
 if [ "$DIR" = freeze ]; then
   sw_status running 1 "freezing the VPS: staff UI read-only"
-  sw_act touch "$FLAG" || fail 1 "cannot create $FLAG"
+  case "$(timer_state)" in enabled|enabled-runtime) guard_was=enabled ;; *) guard_was=disabled ;; esac
+  sw_act write_flag "guard_timer_was=$guard_was" || fail 1 "cannot create $FLAG"
 
   sw_status running 2 "role guard timer disabled"
   sw_act systemctl disable --now "$TIMER" || fail 2 "systemctl disable --now $TIMER failed"
@@ -192,6 +201,16 @@ if [ "$DIR" = freeze ]; then
 fi
 
 # --- unfreeze ----------------------------------------------------------------------------------------
+# The record of the guard timer before the freeze; kept so a failed unfreeze can put the flag back as it was.
+FLAG_CONTENT="$(cat "$FLAG" 2>/dev/null)" || FLAG_CONTENT=""
+guard_was="$(sed -n 's/^guard_timer_was=//p' <<<"$FLAG_CONTENT" | tail -n1)"
+[ "$guard_was" = disabled ] || guard_was=enabled
+FLAG_MTIME="$(stat -c %Y "$FLAG" 2>/dev/null)" || FLAG_MTIME=""
+restore_flag() { # content and mtime (frozen_at) as before
+  write_flag "$FLAG_CONTENT" 2>/dev/null || touch "$FLAG" 2>/dev/null || true
+  [ -z "$FLAG_MTIME" ] || touch -d "@$FLAG_MTIME" "$FLAG" 2>/dev/null || true
+}
+
 sw_status running 1 "unfreezing the VPS: restoring the cron lines"
 cron_edit thaw || fail 1 "the cron lines could not be restored (crontab unreadable or not written)"
 cron_msg="$CRON_N cron line(s) restored"
@@ -199,10 +218,17 @@ cron_msg="$CRON_N cron line(s) restored"
 sw_status running 2 "staff UI back to normal"
 sw_act rm -f "$FLAG" || fail 2 "cannot remove $FLAG"
 
-sw_status running 3 "role guard timer enabled (the guard starts the services)"
-if ! sw_act systemctl enable --now "$TIMER"; then
-  touch "$FLAG" 2>/dev/null || true
-  fail 3 "systemctl enable --now $TIMER failed"
+if [ "$guard_was" = enabled ]; then
+  sw_status running 3 "role guard timer enabled (the guard starts the services)"
+  if ! sw_act systemctl enable --now "$TIMER"; then
+    restore_flag
+    fail 3 "systemctl enable --now $TIMER failed"
+  fi
+  guard_msg="$TIMER enabled; the role guard starts $JOBS"
+else
+  sw_status running 3 "role guard timer left disabled (it was disabled before the freeze)"
+  ha_log "WARN: $TIMER was disabled before the freeze: left disabled, $JOBS stay stopped until it is enabled"
+  guard_msg="$TIMER left disabled as before the freeze: $JOBS stay stopped"
 fi
 
 if [ "$SW_DRY" = 1 ]; then
@@ -210,10 +236,12 @@ if [ "$SW_DRY" = 1 ]; then
   exit 0
 fi
 sw_status running 4 "verifying"
-marked="$(cron_count marked)" || { touch "$FLAG"; fail 4 "cannot read the root crontab"; }
-[ "$marked" = 0 ] || { touch "$FLAG"; fail 4 "$marked '#FREEZE' cron line(s) left"; }
-ts="$(timer_state)"
-[ "$ts" = enabled ] || { touch "$FLAG"; fail 4 "$TIMER is '${ts:-unknown}', not enabled"; }
+marked="$(cron_count marked)" || { restore_flag; fail 4 "cannot read the root crontab"; }
+[ "$marked" = 0 ] || { restore_flag; fail 4 "$marked '#FREEZE' cron line(s) left"; }
+if [ "$guard_was" = enabled ]; then
+  ts="$(timer_state)"
+  [ "$ts" = enabled ] || { restore_flag; fail 4 "$TIMER is '${ts:-unknown}', not enabled"; }
+fi
 [ ! -e "$FLAG" ] || fail 4 "$FLAG is still present"
-sw_status done 4 "VPS unfrozen: $cron_msg, $TIMER enabled; the role guard starts $JOBS"
+sw_status done 4 "VPS unfrozen: $cron_msg, $guard_msg"
 exit 0

@@ -119,7 +119,7 @@ RETAG=""; for b in "${BASE_IMAGES[@]}"; do
   RETAG+="docker image inspect $b >/dev/null 2>&1 || { docker pull -q $REMOTE_REG/base/$b && docker tag $REMOTE_REG/base/$b $b; }; "
 done
 # Once the HA tooling is installed on the Local server, its deploy-up.sh starts the stack: database first,
-# then the role guard decides (a node that is not primary gets only its database; exit 4). Without it
+# then the role guard decides (a node that is not primary, or is frozen, gets only its database; exit 4). Without it
 # (pre-HA, exit 3) the stack starts as before. Runs as root (sudo -n for a non-root LOCAL_USER).
 HA_UP="${HA_DEPLOY_UP:-/opt/golden-ha/deploy/ha/deploy-up.sh}"
 rc=0
@@ -139,12 +139,12 @@ rsh "set -e; cd '$LOCAL_DIR'
   case \$up in
     0) ;;
     3) docker compose $PROFILE up -d --no-build --pull never --remove-orphans ;;
-    4) echo 'HA role is not primary on the Local server: only its database was started'; exit 10 ;;
+    4) echo 'HA role is not primary on the Local server (or it is frozen): only its database was started'; exit 10 ;;
     *) echo \"deploy-up.sh failed (exit \$up): stack not started\" >&2; exit 1 ;;
   esac" || rc=$?
 if [ "$rc" = 10 ]; then
   "${SSH[@]}" "echo '$TAG' > '$LOCAL_DIR/.deployed_tag'"
-  echo "Deployed $TAG (images only: the Local server is not primary, its role guard keeps the app stopped)."
+  echo "Deployed $TAG (images only: the Local server is not primary or is frozen, the app is not started)."
   exit 0
 fi
 [ "$rc" = 0 ] || exit "$rc"

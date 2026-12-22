@@ -450,3 +450,44 @@ test_guard_running_switch_is_not_interrupted() {
   assert_not_contains "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" "switch interrupted"
   assert_file "$HA_DIR/switch-intent"
 }
+
+# ---- frozen VPS (freeze-vps.sh): the frozen services are never started ---------------------------------
+test_guard_frozen_vps_primary_leaves_services_stopped() {
+  _guard_env vps primary vps
+  echo "HA_GUARD_JOBS=1" >> "$TMP/ha.env"
+  echo guard_timer_was=enabled > "$HA_DIR/frozen"
+  _guard_run
+  c="$(_calls)"
+  # only the staff UI (read-only through nginx) is kept up
+  assert_contains "$c" "--profile jobs up -d --no-deps --no-build app web"
+  for s in queue scheduler nms golden-jobs; do
+    assert_not_contains "$(grep ' up -d ' "$TMP/calls.log")" " $s" "($s)"
+  done
+  # unchanged otherwise: read_only OFF and RADIUS direct, as on an unfrozen primary
+  assert_contains "$c" "radmin -e set module status golden_buffered fail"
+  assert_not_contains "$c" "golden_buffered alive"
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=OFF"
+  assert_eq "$(grep -c 'frozen: services left stopped' "$TMP/guard.out")" 1
+  assert_eq "$(grep -c 'frozen' "$HA_DIR/ha-history.log")" 1
+  [ ! -s "$HA_DIR/ha-alerts.log" ]
+  # a second tick: one more log line, still no alert
+  _guard_run
+  assert_eq "$(grep -c 'frozen: services left stopped' "$HA_DIR/ha-history.log")" 2
+  [ ! -s "$HA_DIR/ha-alerts.log" ]
+}
+test_guard_frozen_secondary_still_stops_and_buffers() {
+  _guard_env vps secondary local
+  touch "$HA_DIR/frozen"
+  _guard_run
+  c="$(_calls)"
+  assert_contains "$c" "--profile jobs stop app web queue scheduler nms golden-jobs"
+  assert_contains "$c" "golden_buffered alive"
+  assert_not_contains "$c" " up -d "
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+}
+test_guard_unfrozen_starts_everything_again() {
+  _guard_env vps primary vps
+  _guard_run
+  assert_contains "$(_calls)" "up -d --no-deps --no-build app web queue scheduler nms"
+  assert_not_contains "$(cat "$TMP/guard.out")" "frozen"
+}

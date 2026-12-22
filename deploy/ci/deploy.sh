@@ -10,7 +10,7 @@ C="docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml"
 PREV=$(cat .deployed_tag 2>/dev/null || echo none)
 $C pull app nms web freeradius
 # With the HA tooling installed, deploy-up.sh starts the stack (database first, then the role guard; a node
-# that is not primary gets only its database: exit 4). Exit 3 = pre-HA: start as before.
+# that is not primary, or is frozen, gets only its database: exit 4). Exit 3 = pre-HA: start as before.
 HA_UP="${HA_DEPLOY_UP:-/opt/golden-ha/deploy/ha/deploy-up.sh}"
 up=3
 if [ -e "$HA_UP" ]; then
@@ -20,7 +20,7 @@ fi
 case "$up" in
   0) ;;
   3) $C up -d --no-build --remove-orphans ;;
-  4) echo "$TAG" > .deployed_tag; echo "deployed $TAG (images only: this node is not primary, its role guard keeps the app stopped)"; exit 0 ;;
+  4) echo "$TAG" > .deployed_tag; echo "deployed $TAG (images only: this node is not primary or is frozen, the app is not started)"; exit 0 ;;
   *) echo "deploy-up.sh failed (exit $up): stack not started" >&2; exit 1 ;;
 esac
 for i in $(seq 1 30); do

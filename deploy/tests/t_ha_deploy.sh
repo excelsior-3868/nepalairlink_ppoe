@@ -82,6 +82,24 @@ test_deploy_up_primary_refuses_full_start_while_db_read_only() {
     assert_contains "$(cat "$TMP/dup.out")" "not started"
   done
 }
+test_deploy_up_frozen_starts_only_the_database() {
+  for r in primary secondary; do
+    for timer in 0 1; do
+      rm -rf "$TMP/ha" "$TMP/order.log"
+      _dup_env vps "$r" "$timer"
+      echo guard_timer_was=enabled > "$HA_DIR/frozen"
+      local rc=0; _dup --jobs || rc=$?
+      assert_eq "$rc" 4 "($r, timer $timer)"
+      assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "($r, timer $timer)"
+      assert_contains "$(_dol)" "up -d --no-deps --no-build golden-mariadb"
+      assert_not_contains "$(_dol)" "guard role="
+      assert_contains "$(cat "$TMP/dup.out")" "frozen: start nothing beyond the database"
+    done
+  done
+  # the callers take exit 4 as "images only", not as a failure
+  assert_contains "$(grep -n '4)' "$REPO_ROOT/deploy/ci/deploy.sh")" "exit 0"
+  assert_contains "$(grep -n '4)' "$REPO_ROOT/deploy/ship-images.sh")" "exit 10"
+}
 test_deploy_up_non_primary_starts_only_the_database() {
   for r in standby secondary fenced resyncing; do
     for timer in 0 1; do

@@ -10,8 +10,10 @@
 #      rest (with --profile jobs when --jobs).
 #      any other role: nothing else is started; role-guard.sh runs once only when golden-role-guard.timer
 #      is enabled (the HA is live on this node), so a not-yet-cut-over node is never touched by the guard.
+#   frozen (HA_DIR/frozen, freeze-vps.sh): like a node that is not primary, whatever the role: only
+#      golden-mariadb is started, no guard run, exit 4.
 # Exit: 0 stack started (primary); 3 no HA config/role marker here (pre-HA: the caller starts the stack as
-# before); 4 not primary (database only, the caller must not wait for the app); 1 error.
+# before); 4 not primary or frozen (database only, the caller must not wait for the app); 1 error.
 set -uo pipefail
 HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 HA_SCRIPT=deploy-up.sh
@@ -48,6 +50,11 @@ if [ "$DRY" != 1 ]; then
     [ "$SECONDS" -lt "$end" ] || { ha_log "deploy-up: $DB_CONTAINER not healthy after ${DEPLOY_DB_WAIT:-300}s"; exit 1; }
     sleep "${DEPLOY_POLL:-2}"
   done
+fi
+
+if [ -e "$HA_DIR/frozen" ]; then
+  ha_log "deploy-up: frozen: start nothing beyond the database (unfreeze first; role '$role')"
+  exit 4
 fi
 
 if [ "$role" = primary ]; then

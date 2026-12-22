@@ -37,7 +37,20 @@ act() { # run a command, or only say so under --dry-run
 }
 # --no-deps: never wait on health checks (app has a 600s start_period) while holding the lock.
 # --no-build: never build while holding the lock (a deploy builds/pulls images first).
-stack_up()   { act ha_compose --profile jobs up -d --no-deps --no-build $UP_SET || ha_log "WARN: compose up failed"; }
+# Frozen (HA_DIR/frozen, freeze-vps.sh): the services the freeze stopped are never started; app and web
+# (the read-only staff UI with the HA page, needed to unfreeze) are still kept up. Logged once per run,
+# never alerted. Stopping and read_only follow the role as usual; RADIUS is not affected by the flag.
+FROZEN_SET="queue scheduler nms golden-jobs"
+stack_up() {
+  local set="$UP_SET" s keep=""
+  if [ -e "$HA_DIR/frozen" ]; then
+    for s in $UP_SET; do case " $FROZEN_SET " in *" $s "*) ;; *) keep="$keep $s" ;; esac; done
+    set="${keep# }"
+    ha_log "frozen: services left stopped ($FROZEN_SET)"
+    [ -n "$set" ] || return 0
+  fi
+  act ha_compose --profile jobs up -d --no-deps --no-build $set || ha_log "WARN: compose up failed"
+}
 stack_stop() { act ha_compose --profile jobs stop $STOP_SET || ha_log "WARN: compose stop failed"; }
 read_only() {
   act ha_sql_nolog "SET GLOBAL read_only=$1;" && return 0

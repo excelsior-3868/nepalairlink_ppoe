@@ -61,6 +61,7 @@ test_freeze_runs_t0_in_order() {
   _fz_env vps primary
   assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
   assert_file "$HA_DIR/frozen"
+  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=enabled"
   # flag first (the guard disable already sees it), then guard, then the four services, then cron
   assert_contains "$(_ol)" "systemctl disable --now golden-role-guard.timer [frozen]"
   _before "systemctl disable --now golden-role-guard.timer" "stop queue scheduler nms golden-jobs"
@@ -160,9 +161,13 @@ test_unfreeze_idempotent_when_cron_already_restored() {
 }
 test_unfreeze_guard_failure_keeps_flag() {
   _fz_env vps primary
-  touch "$HA_DIR/frozen"; echo disabled > "$TMP/timer.state"; touch "$TMP/systemctl.fail"
+  echo guard_timer_was=enabled > "$HA_DIR/frozen"; touch -d '2026-12-22 10:00:00 UTC' "$HA_DIR/frozen"
+  echo disabled > "$TMP/timer.state"; touch "$TMP/systemctl.fail"
   assert_eq "$(_fz --unfreeze)" 2
   assert_file "$HA_DIR/frozen"
+  # put back as it was: the record and frozen_at
+  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=enabled"
+  assert_eq "$(date -u -r "$HA_DIR/frozen" +%FT%T)" "2026-12-22T10:00:00"
   assert_eq "$(_status_field state)" failed
   assert_contains "$(_status_field message)" "step 3"
   rm "$TMP/systemctl.fail"
@@ -219,7 +224,7 @@ test_dry_run_changes_nothing() {
   assert_not_contains "$(_ol)" "stop queue"
   assert_not_contains "$(_ol)" "disable"
   assert_not_contains "$(_ol)" "crontab write"
-  assert_contains "$(cat "$TMP/fz.out")" "DRY: touch"
+  assert_contains "$(cat "$TMP/fz.out")" "DRY: write_flag guard_timer_was=enabled"
   assert_contains "$(cat "$TMP/fz.out")" "DRY: systemctl disable --now golden-role-guard.timer"
   assert_contains "$(cat "$TMP/fz.out")" "4 cron line(s) to comment"
   touch "$HA_DIR/frozen"; : > "$TMP/order.log"
@@ -318,4 +323,33 @@ test_install_ships_freeze_vps_executable() {
   bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site local >/dev/null 2>&1
   [ -x "$HA_INSTALL_ROOT/opt/golden-ha/deploy/ha/freeze-vps.sh" ] || { echo "    freeze-vps.sh not installed executable"; return 1; }
   assert_eq "$(cat "$TMP/crontab.txt")" "$_OLD"
+}
+
+# ---- the guard timer comes back as it was before the freeze --------------------------------------------
+test_unfreeze_restores_guard_timer_state() {
+  # disabled before the freeze (a node not cut over): recorded, and unfreeze leaves it disabled
+  _fz_env vps primary
+  echo disabled > "$TMP/timer.state"
+  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
+  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=disabled"
+  : > "$TMP/order.log"
+  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
+  assert_not_contains "$(_ol)" "enable --now"
+  assert_eq "$(cat "$TMP/timer.state")" disabled
+  [ ! -e "$HA_DIR/frozen" ]
+  assert_eq "$(_fz_cron)" "$_FZ_CRON"
+  assert_contains "$(_status_field message)" "left disabled"
+  # enabled before: enabled again
+  _fz_env vps primary
+  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
+  assert_eq "$(cat "$TMP/timer.state")" disabled
+  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
+  assert_eq "$(cat "$TMP/timer.state")" enabled
+  # no record (empty or unreadable flag content): enabled, per design
+  for content in "" "garbage"; do
+    _fz_env vps primary
+    printf '%s' "$content" > "$HA_DIR/frozen"; echo disabled > "$TMP/timer.state"
+    assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
+    assert_eq "$(cat "$TMP/timer.state")" enabled "($content)"
+  done
 }
