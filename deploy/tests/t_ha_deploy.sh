@@ -21,6 +21,8 @@ EOT
 #!/usr/bin/env bash
 echo "docker $*" >> "$TMP/order.log"
 case "$*" in "inspect -f {{.State.Health.Status}} golden-db") cat "$TMP/db.health" 2>/dev/null || echo healthy ;; esac
+case "$*" in "exec -i golden-db "*) sql="$(cat)"; echo "docker-sql: $sql" >> "$TMP/order.log"
+  case "$sql" in *@@read_only*) [ -e "$TMP/db.ro.rc" ] && exit "$(cat "$TMP/db.ro.rc")"; cat "$TMP/db.ro" 2>/dev/null || echo 0 ;; esac ;; esac
 exit 0
 EOT
   cat > "$TMP/bin/systemctl" <<EOT
@@ -64,6 +66,21 @@ test_deploy_up_primary_db_then_guard_then_rest() {
   assert_contains "$(_dol)" "-f $TMP/compose/docker-compose.golden.yml up -d --no-deps --no-build golden-mariadb"
   rm -f "$TMP/order.log"; _dup --jobs
   assert_contains "$(_dol)" "--profile jobs up -d --no-build --remove-orphans"
+}
+test_deploy_up_primary_refuses_full_start_while_db_read_only() {
+  # The guard can skip opening the DB (its lock busy): never start the app on a read-only primary.
+  for ro in 1 error; do
+    rm -rf "$TMP/ha" "$TMP/order.log" "$TMP/db.ro" "$TMP/db.ro.rc"
+    _dup_env vps primary
+    if [ "$ro" = error ]; then echo 1 > "$TMP/db.ro.rc"; else echo 1 > "$TMP/db.ro"; fi
+    local rc=0; _dup --jobs || rc=$?
+    assert_eq "$rc" 1 "($ro)"
+    _before_line() { [ "$(_line "$1")" -lt "$(_line "$2")" ]; }
+    _before_line 'guard role=primary' 'docker-sql: SELECT @@read_only'
+    assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "($ro)"
+    assert_contains "$(cat "$TMP/dup.out")" "read_only"
+    assert_contains "$(cat "$TMP/dup.out")" "not started"
+  done
 }
 test_deploy_up_non_primary_starts_only_the_database() {
   for r in standby secondary fenced resyncing; do

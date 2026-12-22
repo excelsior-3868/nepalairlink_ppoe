@@ -6,7 +6,8 @@
 #   1. golden-mariadb up alone (--no-deps --no-build) and wait until healthy (DEPLOY_DB_WAIT s, 300):
 #      the HA MariaDB config boots read_only=ON, only the role guard opens it.
 #   2. role marker primary: role-guard.sh once (read_only=OFF, guarded services up from the new images),
-#      then `up -d --no-build --remove-orphans` for the rest (with --profile jobs when --jobs).
+#      then, only when SELECT @@read_only = 0 (else exit 1), `up -d --no-build --remove-orphans` for the
+#      rest (with --profile jobs when --jobs).
 #      any other role: nothing else is started; role-guard.sh runs once only when golden-role-guard.timer
 #      is enabled (the HA is live on this node), so a not-yet-cut-over node is never touched by the guard.
 # Exit: 0 stack started (primary); 3 no HA config/role marker here (pre-HA: the caller starts the stack as
@@ -52,6 +53,17 @@ fi
 if [ "$role" = primary ]; then
   ha_log "deploy-up: role primary: role guard, then the rest of the stack"
   act "$GUARD" || ha_log "WARN: deploy-up: role guard run failed"
+  # The guard skips its run when its lock is busy, so it may not have opened the database: never start
+  # the app on a read-only primary.
+  if [ "$DRY" = 1 ]; then
+    echo "+ check ha_sql 'SELECT @@read_only' = 0"
+  else
+    ro="$(ha_sql "SELECT @@read_only;" 2>/dev/null | head -n1 | tr -d '[:space:]')" || ro=""
+    if [ "$ro" != 0 ]; then
+      ha_log "deploy-up: the database is not writable (read_only='${ro:-unreadable}') after the role guard run: rest of the stack not started; run role-guard.sh, check SELECT @@read_only = 0, then rerun deploy-up.sh"
+      exit 1
+    fi
+  fi
   profile=(); [ "$JOBS" = 1 ] && profile=(--profile jobs)
   act ha_compose "${profile[@]}" up -d --no-build --remove-orphans || { ha_log "deploy-up: compose up failed"; exit 1; }
   exit 0
