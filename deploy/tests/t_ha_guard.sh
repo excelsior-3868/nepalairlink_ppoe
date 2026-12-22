@@ -455,7 +455,7 @@ test_guard_running_switch_is_not_interrupted() {
 test_guard_frozen_vps_primary_leaves_services_stopped() {
   _guard_env vps primary vps
   echo "HA_GUARD_JOBS=1" >> "$TMP/ha.env"
-  echo guard_timer_was=enabled > "$HA_DIR/frozen"
+  echo frozen_at=2026-12-22T01:00:00Z > "$HA_DIR/frozen"
   _guard_run
   c="$(_calls)"
   # only the staff UI (read-only through nginx) is kept up
@@ -463,11 +463,11 @@ test_guard_frozen_vps_primary_leaves_services_stopped() {
   for s in queue scheduler nms golden-jobs; do
     assert_not_contains "$(grep ' up -d ' "$TMP/calls.log")" " $s" "($s)"
   done
-  # unchanged otherwise: read_only OFF and RADIUS direct, as on an unfrozen primary
-  assert_contains "$c" "radmin -e set module status golden_buffered fail"
-  assert_not_contains "$c" "golden_buffered alive"
+  # database open as on an unfrozen primary; the RADIUS mode is left as the runbook set it (T+5 buffered)
+  assert_not_contains "$c" "radmin"
   assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=OFF"
   assert_eq "$(grep -c 'frozen: services left stopped' "$TMP/guard.out")" 1
+  assert_contains "$(cat "$TMP/guard.out")" "RADIUS mode (golden_buffered) left as it is"
   assert_eq "$(grep -c 'frozen' "$HA_DIR/ha-history.log")" 1
   [ ! -s "$HA_DIR/ha-alerts.log" ]
   # a second tick: one more log line, still no alert
@@ -490,4 +490,24 @@ test_guard_unfrozen_starts_everything_again() {
   _guard_run
   assert_contains "$(_calls)" "up -d --no-deps --no-build app web queue scheduler nms"
   assert_not_contains "$(cat "$TMP/guard.out")" "frozen"
+}
+test_guard_frozen_vps_fenced_stops_everything_and_buffers() {
+  # runbook T+55: the VPS marker goes fenced while still frozen
+  _guard_env vps fenced local
+  touch "$HA_DIR/frozen"
+  _guard_run
+  c="$(_calls)"
+  assert_contains "$c" "--profile jobs stop app web queue scheduler nms golden-jobs"
+  assert_contains "$c" "radmin -e set module status golden_buffered alive"
+  assert_not_contains "$c" "golden_buffered fail"
+  assert_not_contains "$c" " up -d "
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "read_only=OFF"
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "role=VALUES(role)"
+  assert_contains "$(cat "$TMP/docker.stdin.all")" "'fenced'"
+}
+test_guard_unfrozen_primary_sets_radius_direct_again() {
+  _guard_env vps primary vps
+  _guard_run
+  assert_contains "$(_calls)" "radmin -e set module status golden_buffered fail"
 }

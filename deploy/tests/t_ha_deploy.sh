@@ -87,7 +87,7 @@ test_deploy_up_frozen_primary_opens_db_but_starts_nothing_else() {
   for timer in 0 1; do
     rm -rf "$TMP/ha" "$TMP/order.log" "$TMP/db.ro"
     _dup_env vps primary "$timer"
-    echo guard_timer_was=enabled > "$HA_DIR/frozen"
+    echo frozen_at=2026-12-22T01:00:00Z > "$HA_DIR/frozen"
     local rc=0; _dup --jobs || rc=$?
     assert_eq "$rc" 4 "(timer $timer)"
     assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "(timer $timer)"
@@ -115,7 +115,7 @@ test_deploy_up_freeze_starting_during_the_guard_run_is_honoured() {
   cat > "$TMP/fake-guard" <<'EOT'
 #!/usr/bin/env bash
 echo "guard role=$(cat "$HA_DIR/role")" >> "$TMP/order.log"
-echo guard_timer_was=enabled > "$HA_DIR/frozen"
+echo frozen_at=2026-12-22T01:00:00Z > "$HA_DIR/frozen"
 EOT
   local rc=0; _dup --jobs || rc=$?
   assert_eq "$rc" 4

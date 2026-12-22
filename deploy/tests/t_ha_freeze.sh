@@ -61,11 +61,11 @@ test_freeze_runs_t0_in_order() {
   _fz_env vps primary
   assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
   assert_file "$HA_DIR/frozen"
-  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=enabled"
-  # flag first (the guard disable already sees it), then guard, then the four services, then cron
-  assert_contains "$(_ol)" "systemctl disable --now golden-role-guard.timer [frozen]"
-  _before "systemctl disable --now golden-role-guard.timer" "stop queue scheduler nms golden-jobs"
-  _before "stop queue scheduler nms golden-jobs" "crontab write"
+  assert_contains "$(cat "$HA_DIR/frozen")" "frozen_at="
+  # flag first, then the four services, then cron, then the ha-state refresh
+  assert_contains "$(_ol)" "stop queue scheduler nms golden-jobs"
+  _before "stop queue scheduler nms golden-jobs" "crontab write [frozen]"
+  _before "crontab write" "systemctl start --no-block golden-ha-state.service"
   assert_contains "$(_ol)" "--profile jobs stop queue scheduler nms golden-jobs"
   assert_contains "$(_ol)" "-f $TMP/compose/docker-compose.golden.yml"
   assert_eq "$(grep -c '^crontab write' "$TMP/order.log")" 1
@@ -77,7 +77,9 @@ test_freeze_runs_t0_in_order() {
   grep -qxF '#T0 7 * * * * /usr/local/bin/sync_ont_optical_old.sh' "$TMP/crontab.txt"
   grep -qxF '# replaced by /etc/cron.d/golden-ha: */2 * * * * /usr/local/sbin/ovpn-health.sh' "$TMP/crontab.txt"
   grep -qxF '0 3 * * * /usr/local/bin/backup.sh' "$TMP/crontab.txt"
-  assert_eq "$(cat "$TMP/timer.state")" disabled
+  # R4: the role guard timer is never touched (the guard honours the flag)
+  assert_eq "$(cat "$TMP/timer.state")" enabled
+  assert_not_contains "$(_ol)" "golden-role-guard.timer"
   assert_eq "$(_status_field state)" done
   assert_contains "$(cat "$HA_DIR/ha-history.log")" "frozen"
   # never: database read_only, RADIUS, MikroTik
@@ -129,7 +131,7 @@ test_freeze_refused_while_switch_lock_held() {
   assert_contains "$(_status_field message)" "role guard is busy"
   [ ! -e "$HA_DIR/frozen" ]
 }
-test_unfreeze_restores_cron_and_enables_guard() {
+test_unfreeze_restores_cron_and_removes_flag() {
   _fz_env vps primary
   printf '%s\n' "$_FZ_CROND" > "$HA_CRON_D_FILE"
   assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
@@ -138,41 +140,74 @@ test_unfreeze_restores_cron_and_enables_guard() {
   assert_eq "$(_fz_cron)" "$_FZ_CRON"
   assert_eq "$(cat "$HA_CRON_D_FILE")" "$_FZ_CROND"
   [ ! -e "$HA_DIR/frozen" ]
-  assert_eq "$(cat "$TMP/timer.state")" enabled
-  # cron first (still frozen), then the flag goes, then the guard
+  # cron first (still frozen), then the flag goes; the guard timer is only read, never changed
   assert_contains "$(_ol)" "crontab write [frozen]"
-  assert_contains "$(_ol)" "systemctl enable --now golden-role-guard.timer"
-  assert_not_contains "$(grep 'enable --now' "$TMP/order.log")" "[frozen]"
-  _before "crontab write" "systemctl enable --now golden-role-guard.timer"
+  assert_not_contains "$(_ol)" "enable --now"
+  assert_not_contains "$(_ol)" "disable --now"
+  _before "crontab write" "systemctl start --no-block golden-ha-state.service"
+  assert_not_contains "$(grep 'golden-ha-state.service' "$TMP/order.log")" "[frozen]"
   # the guard starts the services: unfreeze does not
   assert_not_contains "$(_ol)" " up -d"
   assert_eq "$(_status_field state)" done
+  assert_contains "$(_status_field message)" "the role guard starts"
+  assert_not_contains "$(_status_field message)" "WARNING"
   assert_contains "$(cat "$HA_DIR/ha-history.log")" "unfrozen"
+}
+test_unfreeze_warns_when_guard_timer_not_enabled() {
+  _fz_env vps primary
+  touch "$HA_DIR/frozen"; echo disabled > "$TMP/timer.state"
+  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
+  [ ! -e "$HA_DIR/frozen" ]
+  assert_eq "$(cat "$TMP/timer.state")" disabled
+  assert_eq "$(_status_field state)" done
+  assert_contains "$(_status_field message)" "WARNING: golden-role-guard.timer is 'disabled', not enabled"
+  assert_contains "$(cat "$HA_DIR/ha-history.log")" "WARN: golden-role-guard.timer"
+  assert_not_contains "$(_ol)" "enable --now"
 }
 test_unfreeze_idempotent_when_cron_already_restored() {
   _fz_env vps primary
-  touch "$HA_DIR/frozen"; echo disabled > "$TMP/timer.state"
+  touch "$HA_DIR/frozen"
   assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
   assert_not_contains "$(_ol)" "crontab write"
   assert_eq "$(_fz_cron)" "$_FZ_CRON"
   [ ! -e "$HA_DIR/frozen" ]
-  assert_eq "$(cat "$TMP/timer.state")" enabled
   assert_eq "$(_status_field state)" done
 }
-test_unfreeze_guard_failure_keeps_flag() {
+test_unfreeze_verify_failure_puts_flag_back_and_says_services_may_run() {
   _fz_env vps primary
-  echo guard_timer_was=enabled > "$HA_DIR/frozen"; touch -d '2026-12-22 10:00:00 UTC' "$HA_DIR/frozen"
-  echo disabled > "$TMP/timer.state"; touch "$TMP/systemctl.fail"
+  echo frozen_at=2026-12-22T10:00:00Z > "$HA_DIR/frozen"; touch -d '2026-12-22 10:00:00 UTC' "$HA_DIR/frozen"
+  # a crontab that accepts the write but keeps the marked lines (the read-back still differs)
+  printf '%s\n' "$_FZ_CRON" | sed 's/^\(.*ovpn-health.sh >>.*\)$/#FREEZE \1/' > "$TMP/crontab.txt"
+  cat > "$TMP/bin/crontab" <<'EOT'
+#!/usr/bin/env bash
+if [ "$1" = -l ]; then cat "$TMP/crontab.txt"; exit 0; fi
+echo "crontab write" >> "$TMP/order.log"; cat > /dev/null
+EOT
+  chmod +x "$TMP/bin/crontab"
   assert_eq "$(_fz --unfreeze)" 2
+  # the read-back check fails at step 1: flag never removed
   assert_file "$HA_DIR/frozen"
-  # put back as it was: the record and frozen_at
-  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=enabled"
+  assert_contains "$(_status_field message)" "step 1"
+  # cron restored but the read stays marked (another writer): step 3, flag put back as it was
+  cat > "$TMP/bin/crontab" <<'EOT'
+#!/usr/bin/env bash
+if [ "$1" = -l ]; then
+  n="$(cat "$TMP/reads" 2>/dev/null || echo 0)"; echo $((n+1)) > "$TMP/reads"
+  if [ "$n" -lt 2 ]; then cat "$TMP/crontab.txt"; else sed 's/^\(.*ovpn-health.sh >>.*\)$/#FREEZE \1/' "$TMP/crontab.txt"; fi
+  exit 0
+fi
+echo "crontab write" >> "$TMP/order.log"; cat > "$TMP/crontab.txt"
+EOT
+  chmod +x "$TMP/bin/crontab"
+  assert_eq "$(_fz --unfreeze)" 2 "$(cat "$TMP/fz.out")"
+  assert_file "$HA_DIR/frozen"
+  assert_eq "$(cat "$HA_DIR/frozen")" "frozen_at=2026-12-22T10:00:00Z"
   assert_eq "$(date -u -r "$HA_DIR/frozen" +%FT%T)" "2026-12-22T10:00:00"
   assert_eq "$(_status_field state)" failed
   assert_contains "$(_status_field message)" "step 3"
-  rm "$TMP/systemctl.fail"
-  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
-  [ ! -e "$HA_DIR/frozen" ]
+  assert_contains "$(_status_field message)" "may already have started"
+  assert_contains "$(_alerts)" "may already have started"
+  assert_contains "$(_ol)" "systemctl start --no-block golden-ha-state.service"
 }
 test_freeze_comments_cron_d_lines() {
   _fz_env vps primary "$(printf '%s\n' "$_FZ_CRON" | sed '/ovpn-health.sh >>/d')"
@@ -194,14 +229,14 @@ test_freeze_no_matching_lines_reports() {
   assert_not_contains "$(_ol)" "crontab write"
   assert_eq "$(_fz_cron)" '0 3 * * * /usr/local/bin/backup.sh'
   # no root crontab at all: the same report, nothing written
-  rm -rf "$HA_DIR"; _fz_env vps primary -none-
+  rm -rf "$TMP/ha"; _fz_env vps primary -none-
   assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
   assert_contains "$(_status_field message)" "no matching cron lines"
   [ ! -e "$TMP/crontab.txt" ]
   # an unreadable crontab is a failed step, never "no lines"
-  rm -rf "$HA_DIR"; _fz_env vps primary; touch "$TMP/crontab.fail"
+  rm -rf "$TMP/ha"; _fz_env vps primary; touch "$TMP/crontab.fail"
   assert_eq "$(_fz --freeze)" 2
-  assert_contains "$(_status_field message)" "step 4"
+  assert_contains "$(_status_field message)" "step 3"
   assert_not_contains "$(_ol)" "crontab write"
 }
 test_freeze_still_running_service_fails_verify() {
@@ -224,19 +259,20 @@ test_dry_run_changes_nothing() {
   assert_not_contains "$(_ol)" "stop queue"
   assert_not_contains "$(_ol)" "disable"
   assert_not_contains "$(_ol)" "crontab write"
-  assert_contains "$(cat "$TMP/fz.out")" "DRY: write_flag guard_timer_was=enabled"
-  assert_contains "$(cat "$TMP/fz.out")" "DRY: systemctl disable --now golden-role-guard.timer"
+  assert_contains "$(cat "$TMP/fz.out")" "DRY: write_flag frozen_at="
   assert_contains "$(cat "$TMP/fz.out")" "4 cron line(s) to comment"
+  assert_not_contains "$(_ol)" "golden-ha-state.service"
   touch "$HA_DIR/frozen"; : > "$TMP/order.log"
   assert_eq "$(_fz --unfreeze --dry-run)" 0 "$(cat "$TMP/fz.out")"
   assert_file "$HA_DIR/frozen"
-  assert_not_contains "$(_ol)" "enable --now"
   assert_not_contains "$(_ol)" "crontab write"
+  assert_not_contains "$(_ol)" "golden-ha-state.service"
 }
 test_freeze_bad_usage() {
   _fz_env vps primary
   assert_eq "$(_fz)" 2
   assert_eq "$(_fz --freeze --unfreeze)" 2
+  assert_eq "$(_fz --clear --freeze)" 2
   assert_eq "$(_fz --bogus)" 2
   assert_eq "$(_ol)" ""
 }
@@ -325,43 +361,6 @@ test_install_ships_freeze_vps_executable() {
   assert_eq "$(cat "$TMP/crontab.txt")" "$_OLD"
 }
 
-# ---- the guard timer comes back as it was before the freeze --------------------------------------------
-test_unfreeze_restores_guard_timer_state() {
-  # disabled before the freeze (a node not cut over): recorded, and unfreeze leaves it disabled
-  _fz_env vps primary
-  echo disabled > "$TMP/timer.state"
-  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
-  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=disabled"
-  : > "$TMP/order.log"
-  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
-  assert_not_contains "$(_ol)" "enable --now"
-  assert_eq "$(cat "$TMP/timer.state")" disabled
-  [ ! -e "$HA_DIR/frozen" ]
-  assert_eq "$(_fz_cron)" "$_FZ_CRON"
-  assert_contains "$(_status_field message)" "left disabled"
-  # enabled before: enabled again
-  _fz_env vps primary
-  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
-  assert_eq "$(cat "$TMP/timer.state")" disabled
-  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
-  assert_eq "$(cat "$TMP/timer.state")" enabled
-  # no record (empty or unreadable flag content): enabled, per design
-  for content in "" "garbage"; do
-    _fz_env vps primary
-    printf '%s' "$content" > "$HA_DIR/frozen"; echo disabled > "$TMP/timer.state"
-    assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
-    assert_eq "$(cat "$TMP/timer.state")" enabled "($content)"
-  done
-}
-test_freeze_unknown_timer_state_restored_as_enabled() {
-  _fz_env vps primary
-  : > "$TMP/timer.state"   # systemctl is-enabled answers nothing
-  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
-  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=unknown"
-  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
-  assert_contains "$(_ol)" "systemctl enable --now golden-role-guard.timer"
-  assert_eq "$(cat "$TMP/timer.state")" enabled
-}
 test_freeze_step1_failure_says_nothing_changed() {
   _fz_env vps primary
   printf '#!/usr/bin/env bash\ncase "$*" in *frozen.tmp*) exit 1 ;; esac\nexec /bin/chmod "$@"\n' > "$TMP/bin/chmod"; chmod +x "$TMP/bin/chmod"
@@ -369,7 +368,7 @@ test_freeze_step1_failure_says_nothing_changed() {
   [ ! -e "$HA_DIR/frozen" ]
   assert_contains "$(_status_field message)" "nothing changed"
   assert_not_contains "$(_status_field message)" "Unfreeze"
-  assert_not_contains "$(_ol)" "systemctl disable"
+  assert_not_contains "$(_ol)" "stop queue"
   [ -z "$(ls "$HA_DIR" | grep 'frozen.tmp' || true)" ]
 }
 test_freeze_cron_d_symlink_kept() {
@@ -390,7 +389,8 @@ test_freeze_takes_role_guard_lock_before_switch_lock() {
   assert_eq "$(_fz --freeze)" 1
   assert_contains "$(_status_field message)" "role guard is busy"
   exec 8>&-
-  grep -n 'ha_lock_wait role-guard\|ha_lock switch' "$FREEZE" > "$TMP/locks"
+  # freeze/unfreeze path (after the --clear branch, which takes only the switch lock)
+  sed -n '/^\[ "$(ha_role_get)" = primary \]/,$p' "$FREEZE" | grep -n 'ha_lock_wait role-guard\|ha_lock switch' > "$TMP/locks"
   [ "$(grep -n 'role-guard' "$TMP/locks" | head -n1 | cut -d: -f1)" -lt "$(grep -n 'switch' "$TMP/locks" | head -n1 | cut -d: -f1)" ]
 }
 test_install_refuses_while_frozen() {
@@ -407,4 +407,178 @@ test_install_refuses_while_frozen() {
   rm "$HA_INSTALL_ROOT/data/golden_billing/ha/frozen"
   bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site local >/dev/null 2>&1
   [ -x "$HA_INSTALL_ROOT/opt/golden-ha/deploy/ha/freeze-vps.sh" ]
+}
+
+# ---- --clear (R2): the flag only, any role, CLI only ---------------------------------------------------
+test_clear_removes_flag_only_on_any_role() {
+  for r in fenced secondary standby primary; do
+    _fz_env vps "$r"
+    printf '%s\n' "$_FZ_CROND" > "$HA_CRON_D_FILE"
+    printf '%s\n' "$_FZ_CRON" | sed -E '/^#|backup/! s/^/#FREEZE /' > "$TMP/crontab.txt"
+    sed -i 's|^\*/2|#FREEZE */2|' "$HA_CRON_D_FILE"
+    cp "$TMP/crontab.txt" "$TMP/crontab.before"; cp "$HA_CRON_D_FILE" "$TMP/crond.before"
+    touch "$HA_DIR/frozen"
+    assert_eq "$(_fz --clear)" 0 "($r) $(cat "$TMP/fz.out")"
+    [ ! -e "$HA_DIR/frozen" ] || { echo "    ($r) flag still there"; return 1; }
+    # the #FREEZE cron lines are kept, nothing else is touched
+    assert_eq "$(cat "$TMP/crontab.txt")" "$(cat "$TMP/crontab.before")" "($r)"
+    assert_eq "$(cat "$HA_CRON_D_FILE")" "$(cat "$TMP/crond.before")" "($r)"
+    assert_not_contains "$(_ol)" "crontab write"
+    assert_not_contains "$(_ol)" " up -d"
+    assert_not_contains "$(_ol)" " stop "
+    assert_not_contains "$(_ol)" "golden-role-guard"
+    assert_eq "$(_status_field state)" done
+    assert_contains "$(_status_field message)" "role $r"
+    assert_contains "$(_status_field message)" "4 '#FREEZE' cron line(s) kept"
+    assert_contains "$(cat "$HA_DIR/ha-history.log")" "frozen flag cleared"
+    assert_contains "$(_ol)" "systemctl start --no-block golden-ha-state.service"
+  done
+}
+test_clear_refused_when_not_frozen_or_on_local_or_locked() {
+  _fz_env vps fenced
+  assert_eq "$(_fz --clear)" 1
+  assert_contains "$(_status_field message)" "not frozen"
+  assert_eq "$(_ol)" ""
+  _fz_env local fenced; touch "$HA_DIR/frozen"
+  assert_eq "$(_fz --clear)" 1
+  assert_contains "$(_status_field message)" "VPS only"
+  assert_file "$HA_DIR/frozen"
+  _fz_env vps fenced; touch "$HA_DIR/frozen"
+  exec 9>"$HA_DIR/switch.lock"; flock -n 9
+  assert_eq "$(_fz --clear)" 1
+  assert_contains "$(_status_field message)" "another switch is running"
+  assert_file "$HA_DIR/frozen"
+  exec 9>&-
+}
+test_clear_dry_run_changes_nothing() {
+  _fz_env vps fenced; touch "$HA_DIR/frozen"
+  assert_eq "$(_fz --clear --dry-run)" 0 "$(cat "$TMP/fz.out")"
+  assert_file "$HA_DIR/frozen"
+  [ ! -e "$HA_DIR/ha-status.json" ]
+  assert_contains "$(cat "$TMP/fz.out")" "DRY: rm -f $HA_DIR/frozen"
+  assert_not_contains "$(_ol)" "golden-ha-state.service"
+}
+test_clear_is_not_an_agent_action() {
+  _fz_agent_env vps fenced; touch "$HA_DIR/frozen"
+  _fz_req clear_freeze; _fz_agent
+  assert_eq "$(_status_field state)" failed
+  assert_contains "$(_status_field message)" "unknown action"
+  assert_not_contains "$(_ol)" "fake-freeze"
+  assert_file "$HA_DIR/frozen"
+}
+
+# ---- restricted agent before the cut-over (R1) ----------------------------------------------------------
+_fz_restrict() { sed -i '/^HA_AGENT_ACTIONS=/d' "$HA_ENV"; [ -z "${1+x}" ] || echo "HA_AGENT_ACTIONS=$1" >> "$HA_ENV"; }
+test_agent_restricted_runs_only_freeze_and_unfreeze() {
+  for v in freeze,unfreeze -missing- ""; do
+    rm -rf "$TMP/ha" "$TMP/order.log"
+    _fz_agent_env vps primary
+    if [ "$v" = -missing- ]; then _fz_restrict; else _fz_restrict "$v"; fi
+    _fz_req freeze; _fz_agent
+    assert_contains "$(_ol)" "fake-freeze --freeze" "($v)"
+    : > "$TMP/order.log"
+    _fz_req switch_to_local 2a1c2a8e-3b4d-4e5f-9a0b-1c2d3e4f5a6b; _fz_agent
+    assert_eq "$(_status_field state)" failed
+    assert_contains "$(_status_field message)" "switch_to_local is available after cut-over"
+    assert_contains "$(_status_field message)" "freeze,unfreeze"
+    # refused before any preflight: no peer DB, no MikroTik
+    assert_not_contains "$(_ol)" "peer-sql"
+    assert_not_contains "$(_ol)" "mt: "
+    assert_not_contains "$(_ol)" "fake-"
+  done
+  rm -rf "$TMP/ha"; _fz_agent_env local primary; _fz_restrict freeze,unfreeze
+  _fz_req take_over; _fz_agent
+  assert_contains "$(_status_field message)" "take_over is available after cut-over"
+}
+test_agent_restricted_peer_requests_noop_logged_once() {
+  _agent_env local standby   # from t_ha_agent.sh
+  _fz_restrict freeze,unfreeze
+  _rule db.rules '*' 'local-sql: SHOW SLAVE STATUS*' 0 "$_SLAVE_OK"
+  _pending 5 become_primary 3
+  _agent_run --peer-requests
+  assert_eq "$(cat "$TMP/agent.rc")" 0
+  _agent_run --peer-requests
+  assert_eq "$(cat "$TMP/agent.rc")" 0
+  assert_not_contains "$(_ol)" "peer_requests"
+  assert_not_contains "$(_ol)" "desired_role"
+  assert_eq "$(grep -c 'peer requests not run: agent restricted' "$HA_DIR/ha-history.log")" 1
+  assert_file "$HA_DIR/agent-restricted.logged"
+  # unrestricted (cut-over): the note goes, the pending row runs
+  _fz_restrict all
+  _agent_run --peer-requests
+  [ ! -e "$HA_DIR/agent-restricted.logged" ]
+  assert_contains "$(_ol)" "golden_ha.peer_requests"
+  assert_contains "$(_ol)" "desired_role='primary'"
+}
+test_agent_switch_to_local_refused_while_frozen() {
+  _agent_env vps primary   # from t_ha_agent.sh: every switch preflight answer ready
+  touch "$HA_DIR/frozen"
+  _req switch_to_local; _agent_run
+  _assert_rejected "the VPS is frozen: Unfreeze first, or use the runbook"
+  assert_not_contains "$(_ol)" "mt: "
+}
+test_state_reports_actions_allowed() {
+  _state_setup vps primary vps
+  bash "$REPO_ROOT/deploy/ha/ha-state.sh" </dev/null
+  assert_eq "$(_state_json actions_allowed)" '["switch_to_local", "take_over", "freeze", "unfreeze"]'
+  _fz_restrict freeze,unfreeze
+  bash "$REPO_ROOT/deploy/ha/ha-state.sh" </dev/null
+  assert_eq "$(_state_json actions_allowed)" '["freeze", "unfreeze"]'
+  _fz_restrict
+  bash "$REPO_ROOT/deploy/ha/ha-state.sh" </dev/null
+  assert_eq "$(_state_json actions_allowed)" '["freeze", "unfreeze"]'
+}
+
+# ---- installer: HA_AGENT_ACTIONS default vs --enable; --clear hint ---------------------------------------
+test_install_agent_actions_default_and_enable() {
+  grep -q '^HA_AGENT_ACTIONS=freeze,unfreeze$' "$REPO_ROOT/deploy/ha/ha.env.example"
+  local r; r="$(_staged_install vps)"
+  assert_eq "$(grep '^HA_AGENT_ACTIONS=' "$r/etc/golden-ha/ha.env")" "HA_AGENT_ACTIONS=freeze,unfreeze"
+  # an existing ha.env without the key gets the restricted default
+  sed -i '/^HA_AGENT_ACTIONS=/d' "$r/etc/golden-ha/ha.env"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  assert_eq "$(grep -c '^HA_AGENT_ACTIONS=freeze,unfreeze$' "$r/etc/golden-ha/ha.env")" 1
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" --enable >/dev/null 2>&1
+  assert_eq "$(grep '^HA_AGENT_ACTIONS=' "$r/etc/golden-ha/ha.env")" "HA_AGENT_ACTIONS=all"
+  assert_eq "$(stat -c %a "$r/etc/golden-ha/ha.env")" 600
+  # a later default re-install keeps "all"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  assert_eq "$(grep '^HA_AGENT_ACTIONS=' "$r/etc/golden-ha/ha.env")" "HA_AGENT_ACTIONS=all"
+  assert_contains "$(_inst --site local --enable)" "+ set HA_AGENT_ACTIONS=all in"
+  assert_contains "$(_inst --site local)" "HA_AGENT_ACTIONS=freeze,unfreeze"
+  assert_not_contains "$(_inst --site local)" "HA_AGENT_ACTIONS=all"
+}
+test_install_enable_frozen_non_primary_points_to_clear() {
+  _cron_stub "$_OLD"
+  local d="$HA_INSTALL_ROOT/var/lib/golden-ha" rc=0 out
+  mkdir -p "$d"; touch "$d/frozen"; echo fenced > "$d/role"
+  out="$(bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site vps --egress-ip 203.0.113.9 --pubkey-file /dev/null --enable 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "freeze-vps.sh --clear"
+  assert_contains "$out" "nothing changed"
+  [ ! -e "$HA_INSTALL_ROOT/opt" ] || { echo "    the installer wrote files"; return 1; }
+  # primary + frozen: unfreeze is the way
+  echo primary > "$d/role"; rc=0
+  out="$(bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site vps --egress-ip 203.0.113.9 --pubkey-file /dev/null --enable 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "unfreeze it first"
+  assert_not_contains "$out" "--clear"
+}
+
+# ---- promote while the flag exists: crit alert, never blocked (R2) -------------------------------------
+test_promote_with_frozen_flag_alerts_and_continues() {
+  _promote_env vps secondary; _promote_router_ok   # from t_ha_promote.sh
+  echo "Slave_IO_Running: Yes" > "$TMP/stub.docker.out.1"
+  touch "$HA_DIR/frozen"
+  _promote_run --reason auto
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "crit frozen flag present during takeover"
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "freeze-vps.sh --clear"
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  assert_contains "$(_pcalls)" "read_only=OFF"
+  assert_file "$HA_DIR/frozen"
+  # no flag: no such alert
+  rm -rf "$TMP/ha" "$TMP/order.log"; _promote_env vps secondary; _promote_router_ok
+  echo "Slave_IO_Running: Yes" > "$TMP/stub.docker.out.1"
+  _promote_run --reason auto
+  assert_not_contains "$(cat "$HA_DIR/ha-alerts.log")" "frozen flag"
 }

@@ -35,6 +35,13 @@ mt_update() { # radius order, then the disabled-page DNS name
   act mt_radius_make_first vps && act mt_dns_set "$DNS_NAME" "$VPS_IP"
 }
 
+# A frozen flag left behind (a freeze not cleared at the cut-over): the guard would keep queue, scheduler,
+# nms and golden-jobs stopped and nginx would answer 503 to the staff API on the new primary. Never blocks
+# a takeover: alert and continue.
+if [ -e "$HA_DIR/frozen" ]; then
+  ha_alert_real crit "frozen flag present during takeover ($HA_DIR/frozen) — run freeze-vps.sh --clear (the staff API stays 503 and the jobs stay stopped until then)"
+fi
+
 # Like the switch scripts: no role-guard run may interleave with the marker/DB change (steps 1-4). Held
 # until just before step 6, which runs the guard itself.
 if ! ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-120}"; then

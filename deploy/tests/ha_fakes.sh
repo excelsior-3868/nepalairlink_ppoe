@@ -165,6 +165,7 @@ MT_PASS=secret
 MT_PINNED_KEY=abc123
 HA_ADMIN_PASSWORD=adminpw
 REPL_GOLDEN_PASSWORD=replpw
+HA_AGENT_ACTIONS=all
 EOT
   _ha_compose_fixture
   export HA_ENV="$TMP/ha.env" HA_POLL=0 HA_GUARD_LOCK_WAIT=0

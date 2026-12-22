@@ -39,14 +39,17 @@ act() { # run a command, or only say so under --dry-run
 # --no-build: never build while holding the lock (a deploy builds/pulls images first).
 # Frozen (HA_DIR/frozen, freeze-vps.sh): the services the freeze stopped are never started; app and web
 # (the read-only staff UI with the HA page, needed to unfreeze) are still kept up. Logged once per run,
-# never alerted. Stopping and read_only follow the role as usual; RADIUS is not affected by the flag.
+# never alerted. Stopping and read_only follow the role as usual. RADIUS: on a frozen VPS primary the
+# golden_buffered mode is left as it is (the runbook switches it to buffered at T+5, during the freeze, and
+# back to direct in a rollback); every other role sets it as usual (fenced/secondary: buffered).
 FROZEN_SET="queue scheduler nms golden-jobs"
+FROZEN_NOTE=""
 stack_up() {
   local set="$UP_SET" s keep=""
   if [ -e "$HA_DIR/frozen" ]; then
     for s in $UP_SET; do case " $FROZEN_SET " in *" $s "*) ;; *) keep="$keep $s" ;; esac; done
     set="${keep# }"
-    ha_log "frozen: services left stopped ($FROZEN_SET)"
+    ha_log "frozen: services left stopped ($FROZEN_SET)$FROZEN_NOTE"
     [ -n "$set" ] || return 0
   fi
   act ha_compose --profile jobs up -d --no-deps --no-build $set || ha_log "WARN: compose up failed"
@@ -141,7 +144,11 @@ if [ "$HA_SITE" = vps ]; then
   if [ "$marker" = primary ]; then
     # RADIUS mode before the stack: a slow or failing compose up must not leave RADIUS buffering.
     read_only OFF
-    act ha_radmin "set module status golden_buffered fail"
+    if [ -e "$HA_DIR/frozen" ]; then
+      FROZEN_NOTE="; RADIUS mode (golden_buffered) left as it is"   # logged by stack_up, one line per run
+    else
+      act ha_radmin "set module status golden_buffered fail"
+    fi
     stack_up
     write_state primary
   else

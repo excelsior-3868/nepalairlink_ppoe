@@ -16,6 +16,8 @@ export interface HaState {
   orphans: HaOrphan[]
   frozen?: boolean
   frozen_at?: string | null
+  /** Request actions this node's agent carries out (HA_AGENT_ACTIONS); absent = not reported. */
+  actions_allowed?: string[]
   generated_at: string
 }
 
@@ -24,8 +26,17 @@ export const PHRASE_TAKE_OVER = 'TAKE OVER'
 export const PHRASE_FREEZE = 'FREEZE VPS'
 export const PHRASE_UNFREEZE = 'UNFREEZE VPS'
 
+export const NOT_YET_CUT_OVER = 'Available after cut-over'
+
+/** False only when the state lists the allowed actions and this one is not among them. */
+export function actionAllowed(s: HaState, action: string): boolean {
+  return !Array.isArray(s.actions_allowed) || s.actions_allowed.includes(action)
+}
+
 export function switchToLocalBlocker(s: HaState): string | null {
+  if (!actionAllowed(s, 'switch_to_local')) return NOT_YET_CUT_OVER
   if (s.site !== 'vps' || s.role !== 'primary') return 'The VPS is not the primary'
+  if (s.frozen) return 'The VPS is frozen: Unfreeze first, or use the runbook'
   if (s.peer_role !== 'standby') return 'The Local server is not a standby'
   if (s.replication?.lag_s !== 0) return 'Replication is not caught up'
   if (!s.tunnel_up) return 'The tunnel is down'
@@ -35,6 +46,7 @@ export function switchToLocalBlocker(s: HaState): string | null {
 }
 
 export function takeOverBlocker(s: HaState): string | null {
+  if (!actionAllowed(s, 'take_over')) return NOT_YET_CUT_OVER
   if (s.site !== 'local' || s.role !== 'primary') return 'The Local server is not the primary'
   if (s.peer_role !== 'secondary') return 'The VPS is not a secondary'
   if (s.replication?.lag_s !== 0) return 'The VPS replica is not caught up'

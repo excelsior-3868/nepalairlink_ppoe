@@ -5,14 +5,16 @@
 #     {"action":"switch_to_local"|"take_over"|"freeze"|"unfreeze","requested_by":..,"requested_at":"<ISO8601>",
 #      "nonce":"<uuid>"}
 #     The file is moved to ha-request.last.json first. Rejected (reason in ha-status.json, state failed)
-#     when malformed, older than 120 s, its nonce is in HA_DIR/nonces.log, the action is unknown or not
-#     valid here (switch_to_local, freeze, unfreeze: VPS primary; take_over: Local primary), or the preflight
-#     fails. Otherwise the nonce is recorded and failback-to-local.sh / takeover-planned.sh /
+#     when malformed, older than 120 s, its nonce is in HA_DIR/nonces.log, the action is unknown, not in
+#     HA_AGENT_ACTIONS ("available after cut-over"; the default install allows only freeze,unfreeze,
+#     `install-ha.sh --enable` writes all), not valid here (switch_to_local, freeze, unfreeze: VPS primary;
+#     take_over: Local primary), or the preflight fails (switch_to_local also: not while the VPS is frozen). Otherwise the nonce is recorded and failback-to-local.sh / takeover-planned.sh /
 #     freeze-vps.sh --freeze|--unfreeze runs (freeze-vps.sh does its own preflight: frozen state, locks).
 #   ha-agent.sh --peer-requests [--dry-run]
 #     Runs the pending rows of this server's golden_ha.peer_requests, oldest first, one at a time
 #     (called on every golden-ha-state tick). Rows older than 120 s are marked 'expired' and not run.
 #     Actions: become_primary, read_only_on, resume_replica (Local); promote (VPS).
+#     Only with HA_AGENT_ACTIONS=all (after the cut-over); otherwise a no-op (exit 0, logged once).
 # Runs under lock "agent": one request at a time. Every event is a line in HA_DIR/ha-history.log.
 # Env (tests): HA_FAILBACK_CMD, HA_TAKEOVER_CMD, HA_FREEZE_CMD, HA_PROMOTE_CMD, HA_NOW, HA_AGENT_LOCK_WAIT (30 s),
 # HA_GUARD_LOCK_WAIT (30 s).
@@ -109,6 +111,17 @@ run_peer_action() { # <action>
 }
 
 peer_requests() {
+  # Before the cut-over (restricted agent) no peer request runs: they act on the database roles and the
+  # router. Logged once (not on every 30 s tick); the note is removed once the agent is unrestricted.
+  local note="$HA_DIR/agent-restricted.logged"
+  if ! ha_agent_full; then
+    if [ ! -e "$note" ]; then
+      ha_log "peer requests not run: agent restricted to '$(ha_agent_actions | paste -sd, -)' until the cut-over (HA_AGENT_ACTIONS=all)"
+      [ "$SW_DRY" = 1 ] || : > "$note"
+    fi
+    exit 0
+  fi
+  rm -f "$note"
   ha_lock agent || exit 0   # a request or the previous tick is running; the next tick retries
   local n=0 row id action age res
   while [ "$n" -lt "${HA_PEER_MAX:-20}" ]; do
@@ -208,6 +221,8 @@ case "$ACTION" in
   freeze|unfreeze) want_site=vps; CMD="${HA_FREEZE_CMD:-$HA_HERE/freeze-vps.sh}"; args+=("--$ACTION") ;;
   *) reject "unknown action '$ACTION'" ;;
 esac
+ha_agent_allows "$ACTION" \
+  || reject "$ACTION is available after cut-over (this agent allows: $(ha_agent_actions | paste -sd, -))"
 [ "$HA_SITE" = "$want_site" ] && [ "$role" = primary ] \
   || reject "$ACTION is not valid on this site ($HA_SITE, role $role): it needs the $want_site server as primary"
 
@@ -215,6 +230,8 @@ esac
 if [ "$ACTION" = freeze ] || [ "$ACTION" = unfreeze ]; then
   :   # freeze-vps.sh checks the frozen state and the locks itself (refusal = exit 1 with the reason)
 elif [ "$ACTION" = switch_to_local ]; then
+  # A frozen VPS would stay frozen as the standby (and as primary again after a takeover): never from here.
+  [ ! -e "$HA_DIR/frozen" ] || reject "preflight: the VPS is frozen: Unfreeze first, or use the runbook"
   lr="$(ha_peer_sql "SELECT role FROM golden_ha.node_state WHERE id=1;" 2>/dev/null | head -n1)" \
     || reject "preflight: the Local database is not reachable through the tunnel"
   [ "$lr" = standby ] || reject "preflight: the Local role is '$lr', not standby"

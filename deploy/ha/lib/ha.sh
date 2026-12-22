@@ -213,3 +213,19 @@ except Exception:
     sys.exit(1)
 print(v if isinstance(v,str) else json.dumps(v,separators=(",",":")))' "$1" "$2" 2>/dev/null
 }
+
+# Agent actions (HA_AGENT_ACTIONS in ha.env, comma list or "all"). The default install writes
+# "freeze,unfreeze" (before the cut-over only the freeze can be requested from the HA page; nothing that
+# changes the router); `install-ha.sh --enable` writes "all". Missing or empty = freeze,unfreeze.
+HA_APP_ACTIONS="switch_to_local take_over freeze unfreeze"
+# ha_agent_actions: the allowed request actions, one per line, in HA_APP_ACTIONS order.
+ha_agent_actions() {
+  local v="${HA_AGENT_ACTIONS:-freeze,unfreeze}" a
+  v="${v//[[:space:]]/}"
+  for a in $HA_APP_ACTIONS; do
+    if [ "$v" = all ] || [[ ",$v," == *",$a,"* ]]; then echo "$a"; fi
+  done
+}
+ha_agent_allows() { ha_agent_actions | grep -qxF -- "$1"; }
+# ha_agent_full: "all" = after the cut-over (peer requests run too).
+ha_agent_full() { local v="${HA_AGENT_ACTIONS:-}"; [ "${v//[[:space:]]/}" = all ]; }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # State collector, run every 30 s by golden-ha-state.timer.
-#   - writes HA_DIR/ha-state.json (atomic, group www-data readable) for the HA page
+#   - writes HA_DIR/ha-state.json (atomic, group www-data readable) for the HA page, including
+#     actions_allowed (the request actions HA_AGENT_ACTIONS lets the agent run here)
 #   - on the VPS also renders the standby page (HA_STANDBY_DIR, default /var/www/golden-standby)
 #   - then starts `ha-agent.sh --peer-requests` detached (never blocks this run)
 # Read-only: never changes a role or any DB state and never raises an alert. Every remote call is
@@ -76,8 +77,11 @@ if order="$(mt_radius_order 2>/dev/null)"; then mt_reach=true; mt_order="$order"
 frozen_at=""
 [ -e "$HA_DIR/frozen" ] && { frozen_at="$(stat -c %Y "$HA_DIR/frozen" 2>/dev/null)" || frozen_at=now; }
 
+# --- request actions this node's agent carries out (HA_AGENT_ACTIONS; the page blocks the others) ---
+actions="$(ha_agent_actions | paste -sd' ' -)"
+
 tmp="$HA_DIR/ha-state.json.tmp.$$"
-if ! FROZEN_AT="$frozen_at" SITE="$HA_SITE" ROLE="$role" PEER_ROLE="$peer_role" TUNNEL_UP="$tunnel_up" SINCE="$since" \
+if ! ACTIONS="$actions" FROZEN_AT="$frozen_at" SITE="$HA_SITE" ROLE="$role" PEER_ROLE="$peer_role" TUNNEL_UP="$tunnel_up" SINCE="$since" \
      IO="$io" SQ="$sq" LAG="$lag" MT_REACH="$mt_reach" MT_ORDER="$mt_order" \
      TAKEOVER="$takeover" ORPHANS="$orphans" python3 -c '
 import json, os, time
@@ -119,6 +123,7 @@ d = {"site": site, "role": role, "peer_role": peer_role, "primary": primary, "si
      "replication": repl, "tunnel_up": E["TUNNEL_UP"] == "true",
      "mikrotik": {"reachable": E["MT_REACH"] == "true", "radius_order": order},
      "last_takeover": last, "orphans": orphans,
+     "actions_allowed": E["ACTIONS"].split(),
      "frozen": E["FROZEN_AT"] != "",
      "frozen_at": iso(time.time() if E["FROZEN_AT"] == "now" else E["FROZEN_AT"]) if E["FROZEN_AT"] else None,
      "generated_at": iso(time.time())}

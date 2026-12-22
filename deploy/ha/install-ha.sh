@@ -2,8 +2,9 @@
 # Golden HA installer. Dispatches over component functions; later tasks add more.
 #   install-ha.sh --site local|vps [--dry-run] [--enable]
 #     Default: installs files, units, env and logrotate ONLY. Nothing is enabled or started, no /etc/cron.d
-#     entry is written, the old root-crontab ovpn-health line is kept. --enable also does exactly those
-#     (systemctl enable --now, cron.d, crontab retirement): the cut-over step.
+#     entry is written, the old root-crontab ovpn-health line is kept; ha.env gets HA_AGENT_ACTIONS=freeze,unfreeze
+#     when the key is missing (restricted agent). --enable also does exactly those (systemctl enable --now,
+#     cron.d, crontab retirement, HA_GUARD_JOBS=1, HA_AGENT_ACTIONS=all): the cut-over step.
 #     VPS also needs: --egress-ip IP --pubkey-file FILE   (placeholders are printed in --dry-run)
 #     Local optional: --key-file FILE --known-hosts-file FILE
 #   --print-authorized-keys   print the rendered authorized_keys line and exit
@@ -242,10 +243,19 @@ ha_env_write() {
     render_ha_env | write_file "$HA_ENV_FILE" 600
     [ "$DRY_RUN" = 1 ] || log "note: fill in the @...@ placeholders in $HA_ENV_FILE (MikroTik login, DB passwords)"
   fi
-  # Cut-over: the guard now owns golden-jobs too (the host cron lines are retired at the same time).
+  # Cut-over: the guard now owns golden-jobs too (the host cron lines are retired at the same time), and
+  # the agent carries out every HA page action and the peer requests.
   if [ "$ENABLE" = 1 ]; then
     set_env_var "$HA_ENV_FILE" HA_GUARD_JOBS 1
+    set_env_var "$HA_ENV_FILE" HA_AGENT_ACTIONS all
     [ "$DRY_RUN" = 1 ] || chmod 600 "$HA_ENV_FILE"
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "+ set HA_AGENT_ACTIONS=freeze,unfreeze in $HA_ENV_FILE (when the key is missing; an existing value is kept)"
+  elif ! grep -q '^HA_AGENT_ACTIONS=' "$HA_ENV_FILE"; then
+    # Before the cut-over the agent only freezes/unfreezes (no action that changes the router). An existing
+    # value is kept: a later default re-install never takes "all" away again.
+    set_env_var "$HA_ENV_FILE" HA_AGENT_ACTIONS freeze,unfreeze
+    chmod 600 "$HA_ENV_FILE"
   fi
 }
 
@@ -409,6 +419,10 @@ ha_main() {
   # A frozen VPS (freeze-vps.sh): a re-install rewrites /etc/cron.d/golden-ha (ovpn-health active again)
   # and the units: refuse before any change.
   if [ -e "$R$(ha_dir_for_site)/frozen" ]; then
+    local marker=""; marker="$(cat "$R$(ha_dir_for_site)/role" 2>/dev/null)" || marker=""
+    if [ "$ENABLE" = 1 ] && [ "$marker" != primary ]; then
+      die "this node is frozen ($(ha_dir_for_site)/frozen) and its role is '${marker:-unknown}', not primary: nothing changed; clear the flag with /opt/golden-ha/deploy/ha/freeze-vps.sh --clear (runbook T+60), then re-run the installer"
+    fi
     die "this node is frozen ($(ha_dir_for_site)/frozen): nothing changed; unfreeze it first (Settings -> High Availability, or freeze-vps.sh --unfreeze), then re-run the installer"
   fi
   ha_preflight
