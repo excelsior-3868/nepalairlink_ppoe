@@ -16,7 +16,12 @@ use Illuminate\Support\Str;
 /** Settings -> High Availability: state, switch requests (confirm text + TOTP), orphan review. */
 class HighAvailabilityController extends Controller
 {
-    private const CONFIRM = ['switch_to_local' => 'SWITCH TO LOCAL', 'take_over' => 'TAKE OVER'];
+    private const CONFIRM = [
+        'switch_to_local' => 'SWITCH TO LOCAL',
+        'take_over' => 'TAKE OVER',
+        'freeze' => 'FREEZE VPS',
+        'unfreeze' => 'UNFREEZE VPS',
+    ];
     private const ORPHAN_NAME = '/^orphaned-\d{8}-\d{4}\.sql$/D';
 
     public function __construct(private HaStateService $ha) {}
@@ -29,12 +34,26 @@ class HighAvailabilityController extends Controller
     public function request(Request $request): JsonResponse
     {
         $data = $request->validate([
-            'action' => ['required', 'in:switch_to_local,take_over'],
+            'action' => ['required', 'in:switch_to_local,take_over,freeze,unfreeze'],
             'confirm' => ['required', 'string'],
             'code' => ['required', 'string', 'max:32'],
         ]);
         if ($data['confirm'] !== self::CONFIRM[$data['action']]) {
             return $this->fail('Confirmation text does not match.', 422);
+        }
+
+        if (in_array($data['action'], ['freeze', 'unfreeze'], true)) {
+            $state = $this->ha->snapshot()['state'] ?? null;
+            if (($state['site'] ?? null) !== 'vps') {
+                return $this->fail('Freeze is only available on the VPS.', 422);
+            }
+            $frozen = ($state['frozen'] ?? false) === true;
+            if ($data['action'] === 'freeze' && $frozen) {
+                return $this->fail('The VPS is already frozen.', 422);
+            }
+            if ($data['action'] === 'unfreeze' && ! $frozen) {
+                return $this->fail('The VPS is not frozen.', 422);
+            }
         }
 
         $user = $request->user();

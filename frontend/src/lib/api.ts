@@ -32,6 +32,15 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+// nginx answers every staff API call with this 503 while the VPS is frozen for migration.
+const FROZEN_MESSAGE = 'VPS frozen for migration'
+let frozenSeen = false
+const frozenListeners = new Set<() => void>()
+export const frozenSeenStore = {
+  get: () => frozenSeen,
+  subscribe: (fn: () => void) => { frozenListeners.add(fn); return () => { frozenListeners.delete(fn) } },
+}
+
 // Kick to login on 401.
 api.interceptors.response.use(
   (r) => r,
@@ -40,6 +49,10 @@ api.interceptors.response.use(
       localStorage.removeItem('airlink_token')
       localStorage.removeItem('airlink_admin_token')
       location.href = '/login'
+    }
+    if (error.response?.status === 503 && error.response?.data?.message === FROZEN_MESSAGE && !frozenSeen) {
+      frozenSeen = true
+      frozenListeners.forEach((fn) => fn())
     }
     return Promise.reject(error)
   },

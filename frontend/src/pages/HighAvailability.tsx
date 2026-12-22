@@ -1,37 +1,29 @@
 import { useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ShieldCheck, Loader2, Download, CheckCheck, AlertTriangle, ArrowLeftRight, Power } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { ShieldCheck, Loader2, Download, CheckCheck, AlertTriangle, ArrowLeftRight, Power, Snowflake, Flame } from 'lucide-react'
 import { api, apiError } from '../lib/api'
 import { datet } from '../lib/format'
 import { PageTitle, GlassCard, Modal } from '../components/ui'
 import {
-  type HaState, switchToLocalBlocker, takeOverBlocker, confirmReady,
-  PHRASE_SWITCH_TO_LOCAL, PHRASE_TAKE_OVER,
+  switchToLocalBlocker, takeOverBlocker, freezeBlocker, unfreezeBlocker, confirmReady,
+  PHRASE_SWITCH_TO_LOCAL, PHRASE_TAKE_OVER, PHRASE_FREEZE, PHRASE_UNFREEZE,
 } from '../lib/haGating'
+import { useHaState } from '../lib/haState'
 
-interface HaSnapshot {
-  state: HaState | null
-  status: { state?: string; stale?: boolean; message?: string; action?: string } | null
-  history: string[]
-  message?: string
-}
-
-type Action = 'switch_to_local' | 'take_over'
+type Action = 'switch_to_local' | 'take_over' | 'freeze' | 'unfreeze'
 
 const ACTIONS: Record<Action, { label: string; phrase: string }> = {
   switch_to_local: { label: 'Switch to Local server', phrase: PHRASE_SWITCH_TO_LOCAL },
   take_over: { label: 'Take over now', phrase: PHRASE_TAKE_OVER },
+  freeze: { label: 'Freeze VPS', phrase: PHRASE_FREEZE },
+  unfreeze: { label: 'Unfreeze VPS', phrase: PHRASE_UNFREEZE },
 }
 
 const SITE = (s: string) => (s === 'vps' ? 'VPS' : s === 'local' ? 'Local server' : 'unknown')
 
 export default function HighAvailability() {
   const qc = useQueryClient()
-  const { data, isLoading, error } = useQuery<HaSnapshot>({
-    queryKey: ['ha-state'],
-    queryFn: async () => (await api.get('/ha/state')).data.data,
-    refetchInterval: 10_000,
-  })
+  const { data, isLoading, error } = useHaState()
 
   const [dialog, setDialog] = useState<Action | null>(null)
   const [phrase, setPhrase] = useState('')
@@ -53,7 +45,9 @@ export default function HighAvailability() {
     try {
       await api.post('/ha/requests', { action: dialog, confirm: phrase, code })
       setDialog(null)
-      setMsg('Switch started; the system moves to the other server in about 5 minutes')
+      setMsg(dialog === 'freeze' || dialog === 'unfreeze'
+        ? 'Request sent; the VPS state updates within a minute'
+        : 'Switch started; the system moves to the other server in about 5 minutes')
       qc.invalidateQueries({ queryKey: ['ha-state'] })
     } catch (e) {
       setErr(apiError(e))
@@ -92,6 +86,8 @@ export default function HighAvailability() {
   const btn = 'inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-all'
   const switchBlock = state ? switchToLocalBlocker(state) : null
   const takeBlock = state ? takeOverBlocker(state) : null
+  const frozen = state?.frozen === true
+  const freezeBlock = state ? (frozen ? unfreezeBlocker(state) : freezeBlocker(state)) : null
   const showOrphanTools = state?.site === 'vps'
 
   return (
@@ -180,6 +176,29 @@ export default function HighAvailability() {
               </div>
             </div>
           </GlassCard>
+
+          {state.site === 'vps' && (
+            <GlassCard className="p-5 space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Migration freeze</h3>
+                {frozen && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300 px-2.5 py-0.5 text-xs font-semibold">
+                    <Snowflake size={12} /> Frozen{state.frozen_at ? ` since ${datet(state.frozen_at)}` : ''}
+                  </span>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <button type="button" disabled={!!freezeBlock || switching} onClick={() => open(frozen ? 'unfreeze' : 'freeze')}
+                  className={frozen
+                    ? `${btn} border-emerald-200 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300`
+                    : `${btn} border-sky-200 text-sky-700 bg-sky-50 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300`}>
+                  {frozen ? <Flame size={15} /> : <Snowflake size={15} />} {frozen ? 'Unfreeze VPS' : 'Freeze VPS'}
+                </button>
+                {freezeBlock && <p className="text-xs text-slate-500 dark:text-slate-400">{freezeBlock}</p>}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Stops staff changes, jobs and OLT access on the VPS. RADIUS keeps serving subscribers.</p>
+            </GlassCard>
+          )}
 
           <GlassCard className="p-5 space-y-2">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">History</h3>

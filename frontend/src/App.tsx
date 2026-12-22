@@ -1,5 +1,8 @@
-import { Navigate, Route, Routes, Link } from 'react-router-dom'
-import { Lock } from 'lucide-react'
+import { useSyncExternalStore } from 'react'
+import { Navigate, Route, Routes, Link, useLocation } from 'react-router-dom'
+import { Lock, Snowflake } from 'lucide-react'
+import { frozenSeenStore } from './lib/api'
+import { useHaState } from './lib/haState'
 import { Role, useAuth } from './lib/auth'
 import { useBranding } from './lib/branding'
 import AppShell from './layouts/AppShell'
@@ -56,6 +59,43 @@ function Protected({ children }: { children: JSX.Element }) {
   return children
 }
 
+function FrozenScreen({ canManage }: { canManage: boolean }) {
+  const { logout } = useAuth()
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center text-center gap-3 px-6">
+      <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-100 text-sky-500 flex items-center justify-center">
+        <Snowflake size={26} />
+      </div>
+      <h2 className="text-xl font-extrabold text-slate-800 dark:text-white">System frozen for migration</h2>
+      <p className="text-sm text-slate-500 max-w-sm">
+        Changes are paused while the system moves to another server. Subscriber internet is not affected.
+      </p>
+      <div className="flex gap-2 mt-2">
+        {canManage ? (
+          <Link to="/settings/high-availability" className="btn-primary py-2 px-5 rounded-2xl font-bold">High Availability settings</Link>
+        ) : (
+          <button type="button" onClick={() => location.reload()} className="btn-primary py-2 px-5 rounded-2xl font-bold cursor-pointer">Try again</button>
+        )}
+        <button type="button" onClick={() => { void logout() }} className="py-2 px-5 rounded-2xl font-bold border border-slate-200 text-slate-700 dark:border-slate-700 dark:text-slate-200 cursor-pointer">Sign out</button>
+      </div>
+    </div>
+  )
+}
+
+// While the VPS is frozen the shell is not mounted at all (nginx would 503 its API calls), so only the
+// HA page stays reachable. Admins with the HA permission learn it from the shared ha-state query;
+// everyone else from the first 503 "VPS frozen for migration" any request gets.
+function FrozenGate({ children }: { children: JSX.Element }) {
+  const { user, can } = useAuth()
+  const { pathname } = useLocation()
+  const canManage = user?.role === 'admin' && can('manage_high_availability')
+  const { data } = useHaState(canManage)
+  const seen = useSyncExternalStore(frozenSeenStore.subscribe, frozenSeenStore.get)
+  const frozen = canManage ? data?.state?.frozen === true : seen
+  if (frozen && pathname !== '/settings/high-availability') return <FrozenScreen canManage={canManage} />
+  return children
+}
+
 function AccessDenied() {
   return (
     <div className="flex flex-col items-center justify-center text-center py-24 gap-3">
@@ -104,7 +144,9 @@ export default function App() {
       <Route
         element={
           <Protected>
-            <AppShell />
+            <FrozenGate>
+              <AppShell />
+            </FrozenGate>
           </Protected>
         }
       >

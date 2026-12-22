@@ -100,6 +100,90 @@ class HighAvailabilityTest extends TestCase
         $this->assertSame('80', end($r->json()['data']['history']));
     }
 
+    private function vpsState(array $over = []): void
+    {
+        file_put_contents($this->dir.'/ha-state.json', json_encode(array_merge(
+            ['site' => 'vps', 'role' => 'primary', 'frozen' => false, 'frozen_at' => null], $over)));
+    }
+
+    private function freezeBody(string $action = 'freeze', ?string $confirm = null): array
+    {
+        return $this->body(['action' => $action, 'confirm' => $confirm ?? ($action === 'freeze' ? 'FREEZE VPS' : 'UNFREEZE VPS')]);
+    }
+
+    public function test_freeze_request_written_with_phrase(): void
+    {
+        $this->vpsState();
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody())->assertStatus(202);
+        $j = json_decode(file_get_contents($this->dir.'/requests/ha-request.json'), true);
+        $this->assertSame('freeze', $j['action']);
+        $this->assertStringNotContainsString('FREEZE VPS', json_encode($j));
+    }
+
+    public function test_unfreeze_request_written_when_frozen(): void
+    {
+        $this->vpsState(['frozen' => true, 'frozen_at' => '2026-12-22T01:00:00Z']);
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody('unfreeze'))->assertStatus(202);
+        $this->assertSame('unfreeze', json_decode(file_get_contents($this->dir.'/requests/ha-request.json'), true)['action']);
+    }
+
+    public function test_freeze_wrong_phrase_422(): void
+    {
+        $this->vpsState();
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody('freeze', 'UNFREEZE VPS'))->assertStatus(422);
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody('freeze', 'freeze vps'))->assertStatus(422);
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
+    }
+
+    public function test_freeze_refused_on_local_422(): void
+    {
+        $this->vpsState(['site' => 'local']);
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody())->assertStatus(422);
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
+    }
+
+    public function test_freeze_refused_when_already_frozen_422(): void
+    {
+        $this->vpsState(['frozen' => true]);
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody())->assertStatus(422);
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
+    }
+
+    public function test_unfreeze_refused_when_not_frozen_422(): void
+    {
+        $this->vpsState();
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody('unfreeze'))->assertStatus(422);
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
+    }
+
+    public function test_freeze_refused_without_agent_state_422(): void
+    {
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody())->assertStatus(422);
+    }
+
+    public function test_freeze_conflict_while_running(): void
+    {
+        $this->vpsState();
+        file_put_contents($this->dir.'/ha-status.json', json_encode(['state' => 'running', 'updated_at' => now()->format('Y-m-d\TH:i:sO')]));
+        $this->actingAs($this->admin(), 'sanctum')->postJson('/api/ha/requests', $this->freezeBody())->assertStatus(409);
+    }
+
+    public function test_state_includes_frozen(): void
+    {
+        $this->vpsState(['frozen' => true, 'frozen_at' => '2026-12-22T01:00:00Z']);
+        $this->actingAs($this->admin(), 'sanctum')->getJson('/api/ha/state')->assertOk()
+            ->assertJsonPath('data.state.frozen', true)
+            ->assertJsonPath('data.state.frozen_at', '2026-12-22T01:00:00Z');
+    }
+
+    public function test_non_admin_cannot_freeze(): void
+    {
+        $this->vpsState();
+        $u = $this->makeUser('reseller');
+        $this->actingAs($u, 'sanctum')->postJson('/api/ha/requests', $this->freezeBody())->assertStatus(403);
+        $this->assertFileDoesNotExist($this->dir.'/requests/ha-request.json');
+    }
+
     public function test_request_rejects_wrong_confirm_text(): void
     {
         $this->actingAs($this->admin(), 'sanctum')

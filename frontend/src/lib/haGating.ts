@@ -14,11 +14,15 @@ export interface HaState {
   mikrotik: { reachable: boolean; radius_order: string[] }
   last_takeover: { at: string; reason: string } | null
   orphans: HaOrphan[]
+  frozen?: boolean
+  frozen_at?: string | null
   generated_at: string
 }
 
 export const PHRASE_SWITCH_TO_LOCAL = 'SWITCH TO LOCAL'
 export const PHRASE_TAKE_OVER = 'TAKE OVER'
+export const PHRASE_FREEZE = 'FREEZE VPS'
+export const PHRASE_UNFREEZE = 'UNFREEZE VPS'
 
 export function switchToLocalBlocker(s: HaState): string | null {
   if (s.site !== 'vps' || s.role !== 'primary') return 'The VPS is not the primary'
@@ -34,6 +38,19 @@ export function takeOverBlocker(s: HaState): string | null {
   if (s.site !== 'local' || s.role !== 'primary') return 'The Local server is not the primary'
   if (s.peer_role !== 'secondary') return 'The VPS is not a secondary'
   if (s.replication?.lag_s !== 0) return 'The VPS replica is not caught up'
+  return null
+}
+
+export function freezeBlocker(s: HaState): string | null {
+  if (s.site !== 'vps') return 'Freeze is only available on the VPS'
+  if (s.role !== 'primary') return 'The VPS is not the primary'
+  if (s.frozen) return 'The VPS is already frozen'
+  return null
+}
+
+export function unfreezeBlocker(s: HaState): string | null {
+  if (s.site !== 'vps') return 'Unfreeze is only available on the VPS'
+  if (!s.frozen) return 'The VPS is not frozen'
   return null
 }
 
