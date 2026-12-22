@@ -39,7 +39,8 @@ DUMP_SH='exec mariadb-dump -h "$0" -P "$1" -uresync_golden --single-transaction 
 
 if [ "$DRY" = 1 ]; then
   echo "+ ha_lock seed"
-  echo "+ peer pre-check via $PEER_HOST:$PEER_PORT: SELECT @@read_only, @@gtid_binlog_pos (must answer, read_only must be 0)"
+  echo "+ peer pre-check via $PEER_HOST:$PEER_PORT: SELECT @@read_only, @@gtid_binlog_pos, @@server_id (must answer, read_only must be 0)"
+  echo "+ local SELECT @@server_id: must differ from the peer's (GOLDEN_DB_CNF: Local golden-primary.cnf=10, VPS golden-replica.cnf=20)"
   echo "+ SQL (local, root): STOP SLAVE; RESET SLAVE ALL; RESET MASTER;"
   echo "+ MYSQL_PWD=<resync_golden> docker exec -i -e MYSQL_PWD $DB_CONTAINER sh -c '$DUMP_SH' $PEER_HOST $PEER_PORT"
   echo "+   | { echo 'SET SESSION sql_log_bin=0;'; cat; } | docker exec -i $DB_CONTAINER mariadb -uroot (root password read inside the container)"
@@ -57,9 +58,17 @@ done
 ha_lock seed || die "another seed is running"
 
 # Nothing is wiped unless the peer answers and is the writable primary.
-pre="$(ha_peer_sql "SELECT @@read_only, @@gtid_binlog_pos" 2>/dev/null)" || die "peer $PEER_HOST:$PEER_PORT unreachable; nothing changed"
+pre="$(ha_peer_sql "SELECT @@read_only, @@gtid_binlog_pos, @@server_id" 2>/dev/null)" || die "peer $PEER_HOST:$PEER_PORT unreachable; nothing changed"
 ro="$(printf '%s\n' "$pre" | head -1 | cut -f1)"
 [ "$ro" = 0 ] || die "peer $PEER_HOST:$PEER_PORT is not a writable primary (read_only='$ro'); nothing changed"
+# Two servers with one server_id cannot replicate (START SLAVE fails with 1593): the VPS must mount
+# golden-replica.cnf (GOLDEN_DB_CNF in its compose .env), Local golden-primary.cnf.
+peer_sid="$(printf '%s\n' "$pre" | head -1 | cut -f3 | tr -d '[:space:]')"
+my_sid="$(ha_sql "SELECT @@server_id" 2>/dev/null | head -1 | tr -d '[:space:]')" || my_sid=""
+[[ "$peer_sid" =~ ^[0-9]+$ ]] && [[ "$my_sid" =~ ^[0-9]+$ ]] \
+  || die "cannot read server_id (local '$my_sid', peer '$peer_sid'); nothing changed"
+[ "$my_sid" != "$peer_sid" ] \
+  || die "local and peer both have server_id=$my_sid: set GOLDEN_DB_CNF (VPS golden-replica.cnf, Local golden-primary.cnf) in the compose .env and recreate golden-mariadb; nothing changed"
 
 ha_log "seeding from $PEER_HOST:$PEER_PORT as $HA_SITE"
 ha_sql "STOP SLAVE; RESET SLAVE ALL; RESET MASTER;" >/dev/null || die "cannot reset local replication state"

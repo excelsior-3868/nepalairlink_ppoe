@@ -15,12 +15,14 @@ HA_ADMIN_PASSWORD=adminpw
 REPL_GOLDEN_PASSWORD=replpw
 RESYNC_GOLDEN_PASSWORD=resyncpw
 EOT
+  _ha_compose_fixture
   export HA_ENV="$TMP/ha.env"
 }
 _status() { # io sql lag
   printf '*************************** 1. row ***************************\n Slave_IO_Running: %s\n Slave_SQL_Running: %s\n Seconds_Behind_Master: %s\n' "$1" "$2" "$3" > "$TMP/stub.docker.out"
 }
-_peer_ok() { printf '0\t\n' > "$TMP/stub.docker.out.1"; } # 1st docker call = peer pre-check
+# 1st docker call = peer pre-check (read_only, gtid, server_id 10), 2nd = local @@server_id (20)
+_peer_ok() { printf '0\t\t10\n' > "$TMP/stub.docker.out.1"; echo 20 > "$TMP/stub.docker.out.2"; }
 SEED="$REPO_ROOT/deploy/ha/repl-seed.sh"
 MON="$REPO_ROOT/deploy/ha/repl-monitor.sh"
 
@@ -175,4 +177,33 @@ test_install_registers_repl_monitor_units() {
   grep -qF 'ExecStart=/opt/golden-ha/deploy/ha/repl-monitor.sh' "$u/golden-repl-monitor.service"
   grep -qF 'OnUnitActiveSec=60s' "$u/golden-repl-monitor.timer"
   grep -qF 'OnBootSec=60s' "$u/golden-repl-monitor.timer"
+}
+
+test_seed_refuses_same_server_id_before_reset() {
+  # Both servers booted golden-primary.cnf (server_id=10): START SLAVE would fail 1593 after the wipe.
+  _repl_env vps; use_stubs; echo fenced > "$HA_DIR/role"
+  printf '0\t\t10\n' > "$TMP/stub.docker.out.1"; echo 10 > "$TMP/stub.docker.out.2"
+  rc=0; out="$(bash "$SEED" --from-peer 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "both have server_id=10"
+  assert_contains "$out" "GOLDEN_DB_CNF"
+  assert_eq "$(wc -l < "$TMP/calls.log")" 2
+  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "RESET MASTER"
+  assert_eq "$(cat "$HA_DIR/role")" fenced
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" crit
+}
+test_seed_refuses_unreadable_server_id() {
+  _repl_env vps; use_stubs; echo fenced > "$HA_DIR/role"
+  printf '0\t\t\n' > "$TMP/stub.docker.out.1"; echo 20 > "$TMP/stub.docker.out.2"
+  rc=0; out="$(bash "$SEED" --from-peer 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "cannot read server_id"
+  assert_not_contains "$(cat "$TMP/docker.stdin.all")" "RESET MASTER"
+}
+test_seed_peer_precheck_asks_server_id() {
+  _repl_env vps; use_stubs; echo fenced > "$HA_DIR/role"
+  _status Yes Yes 0; _peer_ok
+  SEED_POLL=0 bash "$SEED" --from-peer >/dev/null 2>&1
+  assert_contains "$(head -1 "$TMP/docker.stdin.all")" "@@server_id"
+  assert_contains "$(bash "$SEED" --from-peer --dry-run 2>&1)" "must differ from the peer's"
 }

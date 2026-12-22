@@ -100,3 +100,90 @@ test_compose_app_ha_dir_readonly_with_requests_drop_dir() {
 '
   done
 }
+
+test_compose_golden_mariadb_pinned_on_golden_link() {
+  # The golden-link tunnel forwards to 172.30.0.2:3306 (sshd PermitOpen, golden-link.service): pinned.
+  _dummy_env
+  docker compose -f "$REPO_ROOT/docker-compose.golden.yml" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" \
+    config --format json | python3 -c '
+import json, sys
+c = json.load(sys.stdin)
+n = c["services"]["golden-mariadb"]["networks"]
+assert n["golden_link"]["ipv4_address"] == "172.30.0.2", n
+assert "default" in n, n
+assert c["networks"]["golden_link"]["name"] == "airlink_golden_link", c["networks"]
+'
+  grep -q 'PermitOpen 172.30.0.2:3306' "$REPO_ROOT/deploy/ha/vps/sshd-golden-link.conf"
+  grep -q ':172.30.0.2:3306' "$REPO_ROOT/deploy/ha/systemd/golden-link.service"
+}
+
+# --- ship-images.sh step 6 against a fake Local server (ssh runs the remote command locally) ---------
+_ship_fake() { # <role or "none"> [deploy-up present: 1|0]
+  mkdir -p "$TMP/bin" "$TMP/local" "$TMP/ha"
+  printf 'TAG=old\n' > "$TMP/local/.env"
+  printf 'LOCAL_HOST=h\nLOCAL_USER=u\nLOCAL_DIR=%s\nHA_DEPLOY_UP=%s\n' "$TMP/local" "$TMP/deploy-up" > "$TMP/ship.env"
+  cat > "$TMP/bin/ssh" <<'EOT'
+#!/usr/bin/env bash
+# fake ssh: control-socket calls succeed, the remote command (last argument) runs here
+for a in "$@"; do case "$a" in -O) exit 0 ;; esac; done
+echo "ssh-cmd: ${!#}" >> "$TMP/ssh.log"
+exec bash -c "${!#}"
+EOT
+  cat > "$TMP/bin/docker" <<'EOT'
+#!/usr/bin/env bash
+echo "docker $*" >> "$TMP/remote.log"
+case "$*" in "inspect -f {{.State.Health.Status}} airlink-backend-golden") echo healthy ;; esac
+exit 0
+EOT
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/rsync"
+  printf '#!/usr/bin/env bash\necho "sudo $*" >> "$TMP/remote.log"; exec "$@"\n' > "$TMP/bin/sudo"
+  chmod +x "$TMP/bin/ssh" "$TMP/bin/docker" "$TMP/bin/rsync" "$TMP/bin/sudo"
+  if [ "${2:-1}" = 1 ]; then
+    cat > "$TMP/deploy-up" <<EOT
+#!/usr/bin/env bash
+echo "deploy-up \$*" >> "$TMP/remote.log"
+case "$1" in none) exit 3 ;; primary) exit 0 ;; fail) exit 1 ;; *) exit 4 ;; esac
+EOT
+    chmod +x "$TMP/deploy-up"
+  fi
+  export PATH="$TMP/bin:$PATH"
+}
+_ship() { SHIP_ENV="$TMP/ship.env" bash "$REPO_ROOT/deploy/ship-images.sh" --tag t1 "$@" >"$TMP/ship.out" 2>&1; }
+
+test_ship_images_non_primary_starts_database_only() {
+  _ship_fake standby
+  local rc=0; _ship || rc=$?
+  assert_eq "$rc" 0
+  r="$(cat "$TMP/remote.log")"
+  assert_contains "$r" "deploy-up --expect-dir $TMP/local"
+  assert_not_contains "$r" " up -d"                       # only deploy-up (DB + guard) started anything
+  assert_not_contains "$r" "airlink-backend-golden"       # no wait for an app that must stay stopped
+  assert_eq "$(cat "$TMP/local/.deployed_tag")" t1
+  assert_contains "$(cat "$TMP/ship.out")" "not primary"
+}
+test_ship_images_primary_delegates_and_waits_for_health() {
+  _ship_fake primary
+  local rc=0; _ship --enable-jobs || rc=$?
+  assert_eq "$rc" 0
+  r="$(cat "$TMP/remote.log")"
+  assert_contains "$r" "deploy-up --jobs --expect-dir $TMP/local"
+  assert_not_contains "$r" " up -d"
+  assert_contains "$r" "inspect -f {{.State.Health.Status}} airlink-backend-golden"
+  assert_contains "$(cat "$TMP/ship.out")" "Deployed t1"
+}
+test_ship_images_pre_ha_keeps_todays_start() {
+  for v in none absent; do
+    rm -rf "$TMP/local" "$TMP/remote.log" "$TMP/deploy-up"
+    if [ "$v" = none ]; then _ship_fake none 1; else _ship_fake none 0; fi
+    local rc=0; _ship || rc=$?
+    assert_eq "$rc" 0 "($v)"
+    assert_contains "$(cat "$TMP/remote.log")" "docker compose up -d --no-build --pull never --remove-orphans" "($v)"
+  done
+}
+test_ship_images_deploy_up_failure_stops_the_deploy() {
+  _ship_fake fail
+  local rc=0; _ship || rc=$?
+  [ "$rc" -ne 0 ]
+  assert_not_contains "$(cat "$TMP/remote.log")" " up -d"
+  [ ! -e "$TMP/local/.deployed_tag" ]
+}

@@ -40,7 +40,7 @@ test_failback_happy_path_order() {
   _fb_env
   _fb_run
   assert_eq "$(_fb_rc)" 0
-  _before "compose: compose --project-directory $TMP/compose --profile jobs stop queue scheduler nms golden-jobs [maint]" 'golden_buffered alive'
+  _before "compose: compose --project-directory $TMP/compose -f $TMP/compose/docker-compose.golden.yml --profile jobs stop queue scheduler nms golden-jobs [maint]" 'golden_buffered alive'
   _before 'golden_buffered alive' 'sql_golden_primary dead'
   _before 'sql_golden_primary dead' 'SET GLOBAL read_only=ON'
   _before 'SET GLOBAL read_only=ON' 'peer-sql: SHOW SLAVE STATUS'
@@ -199,7 +199,7 @@ test_failback_refuses_unless_vps_primary_and_vps_first() {
   assert_not_contains "$(_ol)" "docker"
   assert_not_contains "$(_ol)" "compose"
   [ ! -e "$HA_DIR/maintenance" ]
-  rm -rf "$TMP/ha" "$TMP/bin"; _fb_env; sed -i 's/^HA_SITE=vps/HA_SITE=local/' "$TMP/ha.env"
+  rm -rf "$TMP/ha" "$TMP/bin"; _fb_env; _ha_set_site local
   _fb_run; assert_eq "$(_fb_rc)" 1; assert_eq "$(_ol)" ""
 }
 test_failback_step7_local_not_primary_is_recorded() {
@@ -355,7 +355,7 @@ test_planned_takeover_holds_guard_until_vps_writable() {
 test_planned_takeover_refuses_unless_local_primary() {
   _to_env; echo standby > "$HA_DIR/role"
   _to_run; assert_eq "$(_to_rc)" 1; assert_eq "$(_ol)" ""
-  rm -rf "$TMP/ha"; _to_env; sed -i 's/^HA_SITE=local/HA_SITE=vps/' "$TMP/ha.env"
+  rm -rf "$TMP/ha"; _to_env; _ha_set_site vps
   _to_run; assert_eq "$(_to_rc)" 1; assert_eq "$(_ol)" ""
 }
 test_planned_takeover_dry_run_changes_nothing() {
@@ -452,7 +452,7 @@ _fb_crash() {
   rm -f "$TMP/crash-on"; _locks_free
   bash "$GUARD_SH" >"$TMP/guard-vps.out" 2>&1 </dev/null
   mkdir -p "$TMP/local/ha"; echo standby > "$TMP/local/ha/role"
-  sed -e 's/^HA_SITE=.*/HA_SITE=local/' -e "s|^HA_DIR=.*|HA_DIR=$TMP/local/ha|" "$TMP/ha.env" > "$TMP/local.env"
+  sed -e 's/^HA_SITE=.*/HA_SITE=local/' -e '/^COMPOSE_FILE=/d' -e "s|^HA_DIR=.*|HA_DIR=$TMP/local/ha|" "$TMP/ha.env" > "$TMP/local.env"
   : > "$TMP/local.rules"
   grep -q "VALUES ('become_primary'" "$TMP/order.log" && _rule local.rules '*' 'local-sql: *desired_role, IF(desired_at*' 0 'primary\t1'
   HA_ENV="$TMP/local.env" FAKE_LOG="$TMP/local.log" FAKE_DB_RULES="$TMP/local.rules" bash "$GUARD_SH" >"$TMP/guard-local.out" 2>&1 </dev/null

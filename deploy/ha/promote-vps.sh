@@ -35,13 +35,20 @@ mt_update() { # radius order, then the disabled-page DNS name
   act mt_radius_make_first vps && act mt_dns_set "$DNS_NAME" "$VPS_IP"
 }
 
+# Like the switch scripts: no role-guard run may interleave with the marker/DB change (steps 1-4). Held
+# until just before step 6, which runs the guard itself.
+if ! ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-120}"; then
+  ha_alert_real crit "promote: the role guard is busy (lock not free after ${HA_GUARD_LOCK_WAIT:-120}s): VPS NOT promoted"
+  exit 1
+fi
+
 marker="$(ha_role_get)"
 
 if [ "$marker" != primary ]; then
-  # 1. MikroTik export (best effort: the router may be why we are here).
+  # 1. MikroTik export (best effort: the router may be why we are here). Holds the router config: mode 600.
   out="$HA_DIR/mikrotik-export-$(date +%Y%m%d-%H%M%S).rsc"
   if [ "$DRY" = 1 ]; then ha_log "DRY: mt_export $out"
-  elif ! mt_export "$out"; then ha_log "WARN: MikroTik export failed, continuing"; rm -f "$out"; fi
+  elif ! (umask 077; mt_export "$out"); then ha_log "WARN: MikroTik export failed, continuing"; rm -f "$out"; fi
 
   # Is the DB already promoted (no replication configured and writable)?
   st="$(ha_slave_status 2>/dev/null)" || { ha_alert_real crit "promote: cannot read replication status, not promoting"; exit 1; }
@@ -74,9 +81,11 @@ if [ "$marker" != primary ]; then
   done
 
   # 6. Start the stack via the role guard (the only starter of guarded services).
+  ha_unlock role-guard
   if [ "$DRY" = 1 ]; then ha_log "DRY: ${HA_GUARD_CMD:-$HA_HERE/role-guard.sh} --dry-run"
   else "${HA_GUARD_CMD:-$HA_HERE/role-guard.sh}" || ha_log "WARN: role guard failed; the next run retries"; fi
 else
+  ha_unlock role-guard
   ha_log "marker already primary: only checking the MikroTik"
 fi
 

@@ -210,7 +210,19 @@ render_ha_env() {
   line="${line//@HA_SITE@/$SITE}"
   line="${line//@HA_DIR@/$(ha_dir_for_site)}"
   line="${line//@COMPOSE_DIR@/$INSTALL_DIR}"
+  line="${line//@COMPOSE_FILE_LINE@/$(compose_file_line)}"
   printf '%s\n' "$line"
+}
+
+# The VPS checkout holds several compose files: COMPOSE_FILE is required there (ha_load_env checks it).
+compose_file_line() {
+  if [ "$SITE" = vps ]; then echo "COMPOSE_FILE=docker-compose.golden.yml"; else echo "# COMPOSE_FILE="; fi
+}
+
+# MariaDB HA config per machine (server_id stays with the machine): Local mounts golden-primary.cnf
+# (server_id=10), the VPS golden-replica.cnf (server_id=20). Both boot read_only=ON.
+db_cnf_for_site() {
+  case "$SITE" in vps) echo golden-replica.cnf ;; *) echo golden-primary.cnf ;; esac
 }
 
 # ha.env: rendered from ha.env.example when absent (placeholders for secrets). An existing file keeps its
@@ -221,11 +233,19 @@ ha_env_write() {
   if [ "$DRY_RUN" != 1 ] && [ -e "$HA_ENV_FILE" ]; then
     set_env_var "$HA_ENV_FILE" HA_SITE "$SITE"
     set_env_var "$HA_ENV_FILE" HA_DIR "$dir"
+    if [ "$SITE" = vps ] && ! grep -q '^COMPOSE_FILE=.' "$HA_ENV_FILE"; then
+      set_env_var "$HA_ENV_FILE" COMPOSE_FILE docker-compose.golden.yml
+    fi
     chmod 600 "$HA_ENV_FILE"
   else
-    [ "$DRY_RUN" = 1 ] && echo "+ note: an existing $HA_ENV_FILE is kept (secrets untouched); only HA_SITE and HA_DIR=$dir are set in place"
+    [ "$DRY_RUN" = 1 ] && echo "+ note: an existing $HA_ENV_FILE is kept (secrets untouched); only HA_SITE and HA_DIR=$dir are set in place (VPS: COMPOSE_FILE when missing)"
     render_ha_env | write_file "$HA_ENV_FILE" 600
     [ "$DRY_RUN" = 1 ] || log "note: fill in the @...@ placeholders in $HA_ENV_FILE (MikroTik login, DB passwords)"
+  fi
+  # Cut-over: the guard now owns golden-jobs too (the host cron lines are retired at the same time).
+  if [ "$ENABLE" = 1 ]; then
+    set_env_var "$HA_ENV_FILE" HA_GUARD_JOBS 1
+    [ "$DRY_RUN" = 1 ] || chmod 600 "$HA_ENV_FILE"
   fi
 }
 
@@ -239,8 +259,12 @@ render_cron() {
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */2 * * * * root /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 $DEST_REAL/deploy/ha/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1
-30 4 * * * root $DEST_REAL/deploy/ha/radacct-retention.sh >> /var/log/radacct-retention.log 2>&1
 EOT
+  # Local only: its own FreeRADIUS writes the detail files into the airlink3-golden-local_radius_logs
+  # volume. Never on the VPS: there the radacct tree belongs to the shared airlink-prod-freeradius.
+  if [ "$SITE" = local ]; then
+    echo "30 4 * * * root $DEST_REAL/deploy/ha/radacct-retention.sh >> /var/log/radacct-retention.log 2>&1"
+  fi
 }
 
 # The live hosts already run ovpn-health from the root crontab (vpn-mss-clamp/install.sh). This installer's
@@ -319,6 +343,7 @@ install_ha_dir() {
   local cenv="${HA_COMPOSE_ENV:-$R${cdir:-$INSTALL_DIR}/.env}"
   [ -z "$R" ] || run install -d -m 755 "$(dirname "$cenv")"
   set_env_var "$cenv" HA_DIR "$dir"
+  set_env_var "$cenv" GOLDEN_DB_CNF "$(db_cnf_for_site)"
 }
 
 install_ha_core() {

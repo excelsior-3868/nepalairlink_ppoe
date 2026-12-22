@@ -55,10 +55,14 @@ services:
       # No nalrd_backup.sql mount — this tenant starts empty.
       - ./docker/mariadb/initdb.golden:/docker-entrypoint-initdb.d:ro
     networks:
-      - default
+      default:
       # Reachable by the shared FreeRADIUS as host `golden-mariadb`,
       # which is exactly what mods-enabled/sql_golden connects to.
-      - golden_link
+      # Fixed address: the golden-link tunnel (sshd PermitOpen / golden-link.service,
+      # authorized_keys) forwards to 172.30.0.2:3306. The network is shared with
+      # airlink-prod-freeradius, so a dynamic address could change on recreate.
+      golden_link:
+        ipv4_address: 172.30.0.2
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s

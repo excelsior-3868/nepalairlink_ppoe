@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Start the Golden stack after a deploy without bypassing the role guard. Run as root, from the installed
+# copy (/opt/golden-ha/deploy/ha/deploy-up.sh), AFTER the new images are pulled (Local) or built (VPS).
+#   deploy-up.sh [--jobs] [--expect-dir DIR] [--dry-run]
+# Used by deploy/ship-images.sh and deploy/ci/deploy.sh (Local) and the VPS deploy in the runbook.
+#   1. golden-mariadb up alone (--no-deps --no-build) and wait until healthy (DEPLOY_DB_WAIT s, 300):
+#      the HA MariaDB config boots read_only=ON, only the role guard opens it.
+#   2. role marker primary: role-guard.sh once (read_only=OFF, guarded services up from the new images),
+#      then `up -d --no-build --remove-orphans` for the rest (with --profile jobs when --jobs).
+#      any other role: nothing else is started; role-guard.sh runs once only when golden-role-guard.timer
+#      is enabled (the HA is live on this node), so a not-yet-cut-over node is never touched by the guard.
+# Exit: 0 stack started (primary); 3 no HA config/role marker here (pre-HA: the caller starts the stack as
+# before); 4 not primary (database only, the caller must not wait for the app); 1 error.
+set -uo pipefail
+HA_HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+HA_SCRIPT=deploy-up.sh
+# shellcheck disable=SC1091
+. "$HA_HERE/lib/ha.sh"
+
+JOBS=0 DRY=0 EXPECT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --jobs) JOBS=1 ;;
+    --dry-run) DRY=1 ;;
+    --expect-dir) EXPECT="${2:-}"; shift ;;
+    *) echo "usage: deploy-up.sh [--jobs] [--expect-dir DIR] [--dry-run]" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+ENVF="${HA_ENV:-/etc/golden-ha/ha.env}"
+if [ ! -e "$ENVF" ]; then echo "deploy-up: no $ENVF: not an HA node, start the stack as before"; exit 3; fi
+ha_load_env "$ENVF" || exit 1
+if [ ! -f "$HA_DIR/role" ]; then echo "deploy-up: no role marker in $HA_DIR: start the stack as before"; exit 3; fi
+if [ -n "$EXPECT" ] && [ "$(readlink -f "$EXPECT")" != "$(readlink -f "$COMPOSE_DIR")" ]; then
+  echo "deploy-up: refusing: deploy directory $EXPECT is not COMPOSE_DIR $COMPOSE_DIR of $ENVF" >&2; exit 1
+fi
+role="$(ha_role_get)"
+
+act() { if [ "$DRY" = 1 ]; then echo "+ $*"; else "$@"; fi; }
+GUARD="${HA_GUARD_CMD:-$HA_HERE/role-guard.sh}"
+
+act ha_compose up -d --no-deps --no-build golden-mariadb || { ha_log "deploy-up: golden-mariadb did not start"; exit 1; }
+if [ "$DRY" != 1 ]; then
+  end=$((SECONDS + ${DEPLOY_DB_WAIT:-300}))
+  until [ "$(docker inspect -f '{{.State.Health.Status}}' "$DB_CONTAINER" 2>/dev/null)" = healthy ]; do
+    [ "$SECONDS" -lt "$end" ] || { ha_log "deploy-up: $DB_CONTAINER not healthy after ${DEPLOY_DB_WAIT:-300}s"; exit 1; }
+    sleep "${DEPLOY_POLL:-2}"
+  done
+fi
+
+if [ "$role" = primary ]; then
+  ha_log "deploy-up: role primary: role guard, then the rest of the stack"
+  act "$GUARD" || ha_log "WARN: deploy-up: role guard run failed"
+  profile=(); [ "$JOBS" = 1 ] && profile=(--profile jobs)
+  act ha_compose "${profile[@]}" up -d --no-build --remove-orphans || { ha_log "deploy-up: compose up failed"; exit 1; }
+  exit 0
+fi
+
+ha_log "deploy-up: role '$role' (not primary): only golden-mariadb started"
+if systemctl is-enabled --quiet golden-role-guard.timer 2>/dev/null; then
+  act "$GUARD" || ha_log "WARN: deploy-up: role guard run failed (its timer retries)"
+else
+  ha_log "deploy-up: golden-role-guard.timer not enabled: role guard not run"
+fi
+exit 4

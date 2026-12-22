@@ -6,7 +6,11 @@ export LOCAL_IP VPS_IP
 
 _HA_REQUIRED_KEYS="HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER MT_URL MT_USER MT_PASS MT_PINNED_KEY"
 
-# ha_load_env [file]: load the HA env file and export its values; fails naming the first missing key.
+# Keys whose installer placeholder (@NAME@) must have been replaced by a real value before any script runs.
+_HA_SECRET_KEYS="MT_USER MT_PASS MT_PINNED_KEY HA_ADMIN_PASSWORD REPL_GOLDEN_PASSWORD RESYNC_GOLDEN_PASSWORD"
+
+# ha_load_env [file]: load the HA env file and export its values; fails naming the first missing key,
+# an unfilled @PLACEHOLDER@, or (VPS) a missing COMPOSE_FILE.
 ha_load_env() {
   local file="${1:-/etc/golden-ha/ha.env}" k
   [ -r "$file" ] || { echo "ha: cannot read env file $file" >&2; return 1; }
@@ -14,6 +18,14 @@ ha_load_env() {
   for k in $_HA_REQUIRED_KEYS; do
     [ -n "${!k:-}" ] || { echo "ha: missing key $k in $file" >&2; return 1; }
   done
+  for k in $_HA_SECRET_KEYS; do
+    [[ "${!k:-}" =~ ^@.*@$ ]] && { echo "ha: key $k in $file is still the placeholder ${!k}: fill it in" >&2; return 1; }
+  done
+  case "$MT_URL" in *@MIKROTIK_ADDRESS@*) echo "ha: key MT_URL in $file is still the placeholder: fill it in" >&2; return 1 ;; esac
+  # The VPS checkout holds several compose files (docker-compose.yml is another stack): never guess.
+  if [ "$HA_SITE" = vps ] && [ -z "${COMPOSE_FILE:-}" ]; then
+    echo "ha: missing key COMPOSE_FILE in $file (VPS: docker-compose.golden.yml)" >&2; return 1
+  fi
   export HA_ALERT_WEBHOOK="${HA_ALERT_WEBHOOK:-}"
 }
 
@@ -131,7 +143,64 @@ ha_change_master() {
     "$PEER_HOST" "$PEER_PORT" "$(ha_sql_quote "$1")"
 }
 
-ha_compose() { docker compose --project-directory "$COMPOSE_DIR" "$@"; }
+# The compose project each site's scripts may drive. Anything else (e.g. the VPS's airlink3 stack in the
+# same checkout) is refused by ha_compose.
+ha_compose_expected_project() {
+  case "$HA_SITE" in vps) echo airlink3-golden ;; local) echo airlink3-golden-local ;; *) return 1 ;; esac
+}
+
+# _ha_compose_dotenv <KEY>: KEY's value in COMPOSE_DIR/.env (docker compose reads COMPOSE_* from there too).
+_ha_compose_dotenv() {
+  [ -r "$COMPOSE_DIR/.env" ] || return 0
+  sed -n "s/^$1=//p" "$COMPOSE_DIR/.env" | tail -n1 | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
+}
+
+# ha_compose_files: the compose files ha_compose passes with -f, one per line (absolute paths).
+# COMPOSE_FILE (ha.env, else the compose .env; colon-separated, relative to COMPOSE_DIR); empty output =
+# docker compose's own default lookup in COMPOSE_DIR.
+ha_compose_files() {
+  local list="${COMPOSE_FILE:-}" f
+  [ -n "$list" ] || list="$(_ha_compose_dotenv COMPOSE_FILE)"
+  [ -n "$list" ] || return 0
+  local IFS=:
+  for f in $list; do
+    [ -n "$f" ] || continue
+    case "$f" in /*) echo "$f" ;; *) echo "$COMPOSE_DIR/$f" ;; esac
+  done
+}
+
+# ha_compose_project: the project name docker compose will use for COMPOSE_DIR (COMPOSE_PROJECT_NAME from
+# the environment or the compose .env, else the top-level `name:` of the first compose file, else the
+# directory name). Empty when no compose file is found.
+ha_compose_project() {
+  local p="${COMPOSE_PROJECT_NAME:-}" first c
+  [ -n "$p" ] || p="$(_ha_compose_dotenv COMPOSE_PROJECT_NAME)"
+  if [ -n "$p" ]; then echo "$p"; return 0; fi
+  first="$(ha_compose_files | head -n1)"
+  if [ -z "$first" ]; then
+    for c in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+      [ -f "$COMPOSE_DIR/$c" ] && { first="$COMPOSE_DIR/$c"; break; }
+    done
+  fi
+  [ -n "$first" ] && [ -r "$first" ] || return 0
+  p="$(sed -n -E "s/^name:[[:space:]]*['\"]?([^'\"[:space:]#]+)['\"]?.*$/\1/p" "$first" | head -n1)"
+  [ -n "$p" ] || p="$(basename "$COMPOSE_DIR")"
+  echo "$p"
+}
+
+# ha_compose <args>: docker compose on this site's Golden stack only. Refuses (exit 1, nothing run) when the
+# resolved project is not airlink3-golden (VPS) / airlink3-golden-local (Local).
+ha_compose() {
+  local want got f args=()
+  want="$(ha_compose_expected_project)" || { ha_log "ERROR: ha_compose: unknown HA_SITE '$HA_SITE'"; return 1; }
+  got="$(ha_compose_project)"
+  if [ "$got" != "$want" ]; then
+    ha_log "ERROR: ha_compose refused: compose project in $COMPOSE_DIR is '${got:-none found}', expected '$want' (check COMPOSE_DIR/COMPOSE_FILE in ha.env)"
+    return 1
+  fi
+  while IFS= read -r f; do args+=(-f "$f"); done < <(ha_compose_files)
+  docker compose --project-directory "$COMPOSE_DIR" "${args[@]}" "$@"
+}
 
 ha_radmin() { docker exec "$RADIUS_CONTAINER" radmin -e "$1"; }
 

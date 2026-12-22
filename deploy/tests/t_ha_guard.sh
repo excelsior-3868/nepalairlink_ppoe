@@ -17,6 +17,7 @@ MT_PASS=secret
 MT_PINNED_KEY=abc123
 HA_ADMIN_PASSWORD=adminpw
 EOT
+  _ha_compose_fixture
   export HA_ENV="$TMP/ha.env"
   [ -n "$2" ] && echo "$2" > "$HA_DIR/role"
   # systemctl/systemd-run stubs: the resync hook must never reach the real systemd from a test.
@@ -58,9 +59,27 @@ test_guard_local_primary_keeps_primary() {
   _guard_run
   c="$(_calls)"
   assert_contains "$c" "compose --project-directory $TMP/compose --profile jobs up -d"
-  assert_contains "$c" "up -d --no-deps app web queue scheduler nms freeradius golden-jobs"
+  assert_contains "$c" "up -d --no-deps --no-build app web queue scheduler nms freeradius"
+  assert_not_contains "$c" "golden-jobs"            # HA_GUARD_JOBS unset: the guard never starts it
   assert_contains "$(_sql)" "role"
   assert_eq "$(cat "$HA_DIR/role")" primary
+}
+test_guard_starts_golden_jobs_only_with_ha_guard_jobs() {
+  for site in local vps; do
+    rm -rf "$TMP/ha" "$TMP/calls.log" "$TMP/docker.count" "$TMP/stub.curl.rc" "$TMP/stub.curl.out"
+    _guard_env "$site" primary "$site"
+    echo "HA_GUARD_JOBS=0" >> "$TMP/ha.env"
+    _guard_run
+    assert_not_contains "$(grep -- ' up -d ' "$TMP/calls.log")" golden-jobs "($site, 0)"
+    echo "HA_GUARD_JOBS=1" >> "$TMP/ha.env"; rm -f "$TMP/calls.log"
+    _guard_run
+    assert_contains "$(grep -- ' up -d ' "$TMP/calls.log")" " golden-jobs" "($site, 1)"
+  done
+  # stopping always includes golden-jobs (never doubles anything)
+  rm -rf "$TMP/ha" "$TMP/calls.log" "$TMP/docker.count"
+  _guard_env vps secondary local
+  _guard_run
+  assert_contains "$(_calls)" "stop app web queue scheduler nms golden-jobs"
 }
 test_guard_local_primary_sets_read_only_off() {
   _guard_env local primary local
@@ -110,13 +129,15 @@ test_guard_local_fenced_resyncing_standby_stay_stopped_with_vps_first() {
     assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
   done
 }
-test_guard_resyncing_takes_no_service_action() {
+test_guard_resyncing_stops_services() {
+  # A deploy may have started services on a resyncing node: the guard stops them, never starts any.
   _guard_env local resyncing local primary
   _guard_run
   c="$(_calls)"
   assert_not_contains "$c" "up -d"
-  assert_not_contains "$c" " stop "
+  assert_contains "$c" "--profile jobs stop app web queue scheduler nms freeradius golden-jobs"
   assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
+  assert_eq "$(cat "$HA_DIR/role")" resyncing
 }
 test_guard_local_unknown_marker_never_starts() {
   _guard_env local "" local primary
@@ -159,9 +180,30 @@ test_guard_vps_primary_sets_direct() {
   _guard_env vps primary vps
   _guard_run
   c="$(_calls)"
-  assert_contains "$c" "--profile jobs up -d --no-deps app web queue scheduler nms golden-jobs"
+  assert_contains "$c" "--profile jobs up -d --no-deps --no-build app web queue scheduler nms"
+  assert_not_contains "$c" "golden-jobs"
   assert_contains "$c" "radmin -e set module status golden_buffered fail"
   assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=OFF"
+  # RADIUS direct mode before the (possibly slow or failing) compose up
+  r="$(grep -n 'golden_buffered fail' "$TMP/calls.log" | cut -d: -f1)"; u="$(grep -n ' up -d ' "$TMP/calls.log" | cut -d: -f1)"
+  [ "$r" -lt "$u" ] || { echo "    radmin ($r) not before compose up ($u)"; return 1; }
+}
+test_guard_vps_radmin_applied_even_when_compose_up_fails() {
+  _guard_env vps primary vps
+  printf '#!/usr/bin/env bash\necho "docker $*" >> "$TMP/calls.log"\ncase "$*" in *" up -d "*) exit 1 ;; esac\nexit 0\n' > "$TMP/bin/docker"
+  chmod +x "$TMP/bin/docker"
+  _guard_run
+  assert_contains "$(_calls)" "golden_buffered fail"
+  assert_contains "$(cat "$TMP/guard.out")" "WARN: compose up failed"
+}
+test_guard_refuses_wrong_compose_project() {
+  # VPS env pointing at the checkout's other stack: ha_compose refuses, nothing is started or stopped.
+  _guard_env vps primary vps
+  echo "name: airlink3" > "$TMP/compose/docker-compose.yml"
+  sed -i 's/^COMPOSE_FILE=.*/COMPOSE_FILE=docker-compose.yml/' "$TMP/ha.env"
+  _guard_run
+  assert_not_contains "$(_calls)" "compose"
+  assert_contains "$(cat "$TMP/guard.out")" "ha_compose refused: compose project in $TMP/compose is 'airlink3', expected 'airlink3-golden'"
 }
 test_guard_vps_unknown_marker_is_secondary() {
   _guard_env vps "" vps
@@ -303,14 +345,14 @@ test_guard_dry_run_does_not_launch_resync() {
 }
 
 # --- resync relaunch from resyncing (fix round 1). Local docker calls with marker resyncing and the
-#     VPS first: 1 read_only=ON, 2 node_state, 3 peer probe. No service action.
+#     VPS first: 1 compose stop, 2 read_only=ON, 3 node_state, 4 peer probe. Services stopped.
 test_guard_resyncing_vps_first_relaunches_resync() {
   _guard_env local resyncing vps
   _guard_run
   assert_contains "$(_launches)" "systemd-run --no-block --collect --unit=golden-ha-resync"
   assert_contains "$(cat "$TMP/order.log")" "systemctl is-active --quiet golden-ha-resync"
   assert_not_contains "$(_calls)" "up -d"
-  assert_not_contains "$(_calls)" " stop "
+  assert_contains "$(_calls)" " stop app web"
   assert_contains "$(cat "$TMP/docker.stdin.all")" "SET GLOBAL read_only=ON"
   assert_eq "$(cat "$HA_DIR/role")" resyncing
   assert_eq "$(cat "$HA_DIR/ha-alerts.log" 2>/dev/null)" ""
@@ -324,7 +366,7 @@ test_guard_resyncing_unit_active_no_launch() {
 }
 test_guard_resyncing_peer_down_alerts_once() {
   _guard_env local resyncing vps
-  echo 1 > "$TMP/stub.docker.rc.3"
+  echo 1 > "$TMP/stub.docker.rc.4"     # 1 compose stop, 2 read_only=ON, 3 node_state, 4 peer probe
   _guard_run; rm -f "$TMP/docker.count"; _guard_run
   assert_eq "$(_launches)" ""
   assert_eq "$(grep -c 'crit Local stuck in resyncing: VPS database not reachable' "$HA_DIR/ha-alerts.log")" 1

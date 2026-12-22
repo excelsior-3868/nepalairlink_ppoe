@@ -19,6 +19,7 @@ MT_PINNED_KEY=abc123
 HA_ADMIN_PASSWORD=adminpw
 BACKUP_DIR=$TMP/backups
 EOT
+  _ha_compose_fixture
   export HA_ENV="$TMP/ha.env"
   [ -n "$1" ] && echo "$1" > "$HA_DIR/role"
   cat > "$TMP/fake-seed" <<EOT
@@ -63,7 +64,7 @@ test_resync_only_when_fenced() {
 }
 test_resync_refuses_on_vps() {
   _resync_env fenced
-  sed -i 's/^HA_SITE=local/HA_SITE=vps/' "$TMP/ha.env"
+  _ha_set_site vps
   local rc=0; _resync_run || rc=$?
   [ "$rc" -ne 0 ]; [ ! -e "$TMP/order.log" ]
   assert_eq "$(cat "$HA_DIR/role")" fenced

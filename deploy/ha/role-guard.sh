@@ -21,17 +21,24 @@ ha_lock role-guard || exit 0
 # The VPS shares airlink-prod-freeradius with other tenants: it is never stopped or started here
 # (its mode changes via radmin). Local owns its freeradius service.
 if [ "$HA_SITE" = local ]; then
-  GUARDED="app web queue scheduler nms freeradius golden-jobs"
+  GUARDED="app web queue scheduler nms freeradius"
 else
-  GUARDED="app web queue scheduler nms golden-jobs"
+  GUARDED="app web queue scheduler nms"
 fi
+# golden-jobs (CPE correlate, ONT optical) is started only once HA_GUARD_JOBS=1, which only
+# `install-ha.sh --enable` (cut-over) writes: before that the VPS host cron still runs those jobs and a
+# second copy would double the OLT traffic. Stopping it is always allowed.
+UP_SET="$GUARDED"
+[ "${HA_GUARD_JOBS:-0}" = 1 ] && UP_SET="$UP_SET golden-jobs"
+STOP_SET="$GUARDED golden-jobs"
 
 act() { # run a command, or only say so under --dry-run
   if [ "$DRY" = 1 ]; then ha_log "DRY: $*"; else "$@"; fi
 }
 # --no-deps: never wait on health checks (app has a 600s start_period) while holding the lock.
-stack_up()   { act ha_compose --profile jobs up -d --no-deps $GUARDED || ha_log "WARN: compose up failed"; }
-stack_stop() { act ha_compose --profile jobs stop $GUARDED || ha_log "WARN: compose stop failed"; }
+# --no-build: never build while holding the lock (a deploy builds/pulls images first).
+stack_up()   { act ha_compose --profile jobs up -d --no-deps --no-build $UP_SET || ha_log "WARN: compose up failed"; }
+stack_stop() { act ha_compose --profile jobs stop $STOP_SET || ha_log "WARN: compose stop failed"; }
 read_only() {
   act ha_sql_nolog "SET GLOBAL read_only=$1;" && return 0
   if [ "$1" = ON ]; then ha_alert crit "SET GLOBAL read_only=ON failed: DB may still accept writes"
@@ -119,8 +126,10 @@ fi
 
 if [ "$HA_SITE" = vps ]; then
   if [ "$marker" = primary ]; then
-    enforce_primary
+    # RADIUS mode before the stack: a slow or failing compose up must not leave RADIUS buffering.
+    read_only OFF
     act ha_radmin "set module status golden_buffered fail"
+    stack_up
     write_state primary
   else
     enforce_down
@@ -187,9 +196,9 @@ case "$first:$marker" in
     enforce_down; write_state fenced
     maybe_resync fenced ;;
   *:resyncing)
-    # resync-local.sh owns this role: no service action, never promoted (data may be half-seeded).
-    # Relaunched only while MikroTik lists the VPS first.
-    read_only ON; write_state resyncing
+    # resync-local.sh owns this role: services stay stopped (a deploy may have started them), never
+    # promoted (data may be half-seeded). Relaunched only while MikroTik lists the VPS first.
+    enforce_down; write_state resyncing
     [ "$first" = vps ] && maybe_resync resyncing ;;
   *:primary)
     enforce_primary; write_state primary ;;

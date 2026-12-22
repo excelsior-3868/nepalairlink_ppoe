@@ -17,6 +17,7 @@ MT_PASS=secret
 MT_PINNED_KEY=abc123
 HA_ADMIN_PASSWORD=adminpw
 EOT
+  _ha_compose_fixture
   export HA_ENV="$TMP/ha.env"
   [ -n "$1" ] && echo "$1" > "$HA_DIR/role"
   cat > "$TMP/fake-promote.sh" <<EOT

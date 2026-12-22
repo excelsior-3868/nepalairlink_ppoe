@@ -248,8 +248,64 @@ test_install_ha_dir_is_overridable() {
 test_install_renders_cron() {
   out="$(bash "$INSTALL_HA" --site local --render cron)"
   assert_contains "$out" "*/2 * * * * root /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /opt/golden-ha/deploy/ha/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1"
-  assert_contains "$out" "/opt/golden-ha/deploy/ha/radacct-retention.sh"
+  assert_contains "$out" "30 4 * * * root /opt/golden-ha/deploy/ha/radacct-retention.sh"
   assert_contains "$out" "SHELL=/bin/bash"
+  # never on the VPS: its radacct volume belongs to the shared airlink-prod-freeradius
+  out="$(bash "$INSTALL_HA" --site vps --render cron)"
+  assert_contains "$out" "ovpn-health.sh"
+  assert_not_contains "$out" "radacct-retention"
+}
+
+# ---- per-site compose .env and ha.env values (C1, I1, I2) -------------------------------------------
+_staged_install() { # <site> [--enable]: staged real install under its own root; prints that root
+  local root="$TMP/root-$1${2:-}"
+  echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  if [ "$1" = vps ]; then
+    HA_INSTALL_ROOT="$root" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" ${2:-} >/dev/null 2>&1
+  else
+    HA_INSTALL_ROOT="$root" bash "$INSTALL_HA" --site local ${2:-} >/dev/null 2>&1
+  fi
+  echo "$root"
+}
+test_install_writes_golden_db_cnf_per_site() {
+  # Two machines, two server_ids: the VPS mounts golden-replica.cnf (20), Local golden-primary.cnf (10).
+  r="$(_staged_install vps)"
+  assert_eq "$(grep '^GOLDEN_DB_CNF=' "$r$REPO_ROOT/.env")" "GOLDEN_DB_CNF=golden-replica.cnf"
+  r="$(_staged_install local)"
+  assert_eq "$(grep '^GOLDEN_DB_CNF=' "$r$REPO_ROOT/.env")" "GOLDEN_DB_CNF=golden-primary.cnf"
+  # the files those names point at
+  grep -q '^server_id=20$' "$REPO_ROOT/docker/mariadb/conf.d/golden-replica.cnf"
+  grep -q '^read_only=ON$' "$REPO_ROOT/docker/mariadb/conf.d/golden-replica.cnf"
+  grep -q '^server_id=10$' "$REPO_ROOT/docker/mariadb/conf.d/golden-primary.cnf"
+  # idempotent, and a default (non --enable) install already writes it (a file write, not an enable)
+  r="$(_staged_install vps)"; HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  assert_eq "$(grep -c '^GOLDEN_DB_CNF=' "$r$REPO_ROOT/.env")" 1
+  assert_contains "$(_inst --site vps)" "+ set GOLDEN_DB_CNF=golden-replica.cnf in"
+}
+test_install_ha_env_compose_file_and_guard_jobs() {
+  out="$(bash "$INSTALL_HA" --site vps --render ha-env)"
+  assert_contains "$out" "COMPOSE_FILE=docker-compose.golden.yml"
+  assert_contains "$out" "HA_GUARD_JOBS=0"
+  assert_not_contains "$out" "@COMPOSE_FILE_LINE@"
+  out="$(bash "$INSTALL_HA" --site local --render ha-env)"
+  assert_not_contains "$out" $'\nCOMPOSE_FILE='
+  assert_contains "$out" "# COMPOSE_FILE="
+  # default install: HA_GUARD_JOBS stays 0; --enable (cut-over) writes 1
+  r="$(_staged_install vps)"
+  assert_eq "$(grep '^HA_GUARD_JOBS=' "$r/etc/golden-ha/ha.env")" "HA_GUARD_JOBS=0"
+  grep -q '^COMPOSE_FILE=docker-compose.golden.yml$' "$r/etc/golden-ha/ha.env"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" --enable >/dev/null 2>&1
+  assert_eq "$(grep '^HA_GUARD_JOBS=' "$r/etc/golden-ha/ha.env")" "HA_GUARD_JOBS=1"
+  assert_eq "$(stat -c %a "$r/etc/golden-ha/ha.env")" 600
+  assert_contains "$(_inst --site local --enable)" "+ set HA_GUARD_JOBS=1 in"
+  assert_not_contains "$(_inst --site local)" "HA_GUARD_JOBS=1"
+  # an existing VPS ha.env without COMPOSE_FILE gets it; an existing value is kept
+  sed -i '/^COMPOSE_FILE=/d' "$r/etc/golden-ha/ha.env"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  grep -q '^COMPOSE_FILE=docker-compose.golden.yml$' "$r/etc/golden-ha/ha.env"
+  sed -i 's/^COMPOSE_FILE=.*/COMPOSE_FILE=x.yml/' "$r/etc/golden-ha/ha.env"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  grep -q '^COMPOSE_FILE=x.yml$' "$r/etc/golden-ha/ha.env"
 }
 test_install_renders_agent_path_with_ha_dir() {
   out="$(bash "$INSTALL_HA" --site local --render agent-path)"
@@ -269,6 +325,8 @@ test_install_ha_env_example_is_placeholder_only() {
   grep -q '^HA_SITE=@HA_SITE@' "$ex"
   grep -q '^HA_DIR=@HA_DIR@' "$ex"
   grep -q '^MT_PASS=@' "$ex"
+  grep -q '^@COMPOSE_FILE_LINE@$' "$ex"
+  grep -q '^HA_GUARD_JOBS=0$' "$ex"
 }
 test_install_renders_ha_env_for_site() {
   out="$(bash "$INSTALL_HA" --site vps --render ha-env)"
@@ -306,12 +364,50 @@ test_install_sets_compose_env_idempotently() {
 }
 test_standby_nginx_snippet_matches_brief() {
   f="$REPO_ROOT/deploy/ha/vps/nginx-golden-standby.conf"
-  grep -q 'proxy_intercept_errors on;' "$f"
-  grep -q 'error_page 502 503 504 = @standby;' "$f"
+  # no interception of app responses: the maintenance 503 and API 5xx pass through
+  ! grep -Eq '^[^#]*proxy_intercept_errors' "$f"
+  ! grep -Eq '^[^#]*error_page[^;]*503' "$f"
+  grep -q '^error_page 502 504 @standby;' "$f"
   grep -q 'location @standby' "$f"
   grep -q 'Cache-Control "no-store"' "$f"
   grep -q 'default_type text/html;' "$f"
   grep -q 'golden-standby' "$f"
+  grep -q '\^/api/' "$f"
+}
+# Behaviour, with a throwaway nginx on loopback ports under $TMP (skipped where nginx or root is missing).
+test_standby_nginx_snippet_behaviour() {
+  command -v nginx >/dev/null 2>&1 && [ "$(id -u)" = 0 ] || { echo "skip: needs nginx and root"; return 0; }
+  local S="$TMP/ngx" p1 p2 p3
+  read -r p1 p2 p3 < <(python3 -c 'import socket
+s=[socket.socket() for _ in range(3)]
+[x.bind(("127.0.0.1",0)) for x in s]
+print(*[x.getsockname()[1] for x in s])')
+  mkdir -p "$S/www" "$S/logs"; echo STANDBY-PAGE > "$S/www/index.html"
+  sed "s|/var/www/golden-standby|$S/www|" "$REPO_ROOT/deploy/ha/vps/nginx-golden-standby.conf" > "$S/snip.conf"
+  cat > "$S/nginx.conf" <<EOT
+user root; worker_processes 1; pid $S/nginx.pid; error_log $S/logs/error.log; daemon on;
+events {}
+http {
+  access_log off; client_body_temp_path $S/cb; proxy_temp_path $S/pt; fastcgi_temp_path $S/ft; uwsgi_temp_path $S/ut; scgi_temp_path $S/st;
+  # golden web down: p3 was only reserved and released, nothing listens there
+  server { listen 127.0.0.1:$p1; location / { proxy_pass http://127.0.0.1:$p3; } include $S/snip.conf; }
+  # golden web up, answering the maintenance 503 and an API 500
+  server { listen 127.0.0.1:$p2; location / { proxy_pass http://127.0.0.1:$p2/_app\$request_uri; }
+           location /_app/ { return 503 'MAINTENANCE'; } location /_app/api/ { return 500 '{"error":1}'; }
+           include $S/snip.conf; }
+}
+EOT
+  nginx -t -q -p "$S" -c "$S/nginx.conf" -e "$S/logs/error.log"
+  # the stop is bound now (expanded paths): it runs even when an assertion below ends the test
+  trap "nginx -p '$S' -c '$S/nginx.conf' -e '$S/logs/error.log' -s stop 2>/dev/null; sleep 0.3" EXIT
+  nginx -p "$S" -c "$S/nginx.conf" -e "$S/logs/error.log"
+  local i; for i in $(seq 1 50); do [ -s "$S/nginx.pid" ] && break; sleep 0.1; done
+  _get() { curl -s -o "$S/body" -w '%{http_code}' "http://127.0.0.1:$1$2"; }
+  assert_eq "$(_get "$p1" /)" 502;            assert_eq "$(cat "$S/body")" STANDBY-PAGE
+  assert_eq "$(_get "$p1" /api/x)" 502;       assert_contains "$(cat "$S/body")" '"message"'
+  assert_eq "$(_get "$p2" /)" 503;            assert_eq "$(cat "$S/body")" MAINTENANCE
+  assert_eq "$(_get "$p2" /api/x)" 500;       assert_eq "$(cat "$S/body")" '{"error":1}'
+  assert_contains "$(curl -sI "http://127.0.0.1:$p1/")" "no-store"
 }
 test_ha_state_units() {
   u="$REPO_ROOT/deploy/ha/systemd"

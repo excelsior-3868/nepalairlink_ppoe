@@ -114,9 +114,15 @@ run rsync -a -e "ssh -p $LOCAL_PORT -o ControlPath=$CTL" \
 
 step "6/7 Pull from the Local registry and start"
 PROFILE=""; [ "$JOBS" = 1 ] && PROFILE="--profile jobs"
+UPFLAGS=""; [ "$JOBS" = 1 ] && UPFLAGS="--jobs"
 RETAG=""; for b in "${BASE_IMAGES[@]}"; do
   RETAG+="docker image inspect $b >/dev/null 2>&1 || { docker pull -q $REMOTE_REG/base/$b && docker tag $REMOTE_REG/base/$b $b; }; "
 done
+# Once the HA tooling is installed on the Local server, its deploy-up.sh starts the stack: database first,
+# then the role guard decides (a node that is not primary gets only its database; exit 4). Without it
+# (pre-HA, exit 3) the stack starts as before. Runs as root (sudo -n for a non-root LOCAL_USER).
+HA_UP="${HA_DEPLOY_UP:-/opt/golden-ha/deploy/ha/deploy-up.sh}"
+rc=0
 rsh "set -e; cd '$LOCAL_DIR'
   [ -f .env ] || { echo 'No .env in $LOCAL_DIR: copy it there first (see the Deployment Guide)' >&2; exit 1; }
   $RETAG
@@ -125,7 +131,23 @@ rsh "set -e; cd '$LOCAL_DIR'
   sed -i -E '/^(REGISTRY|TAG)=/d' .env
   printf 'REGISTRY=%s\\nTAG=%s\\n' '$REMOTE_REG' '$TAG' >> .env
   docker compose $PROFILE pull -q ${SERVICES[*]}
-  docker compose $PROFILE up -d --no-build --pull never --remove-orphans"
+  up=3
+  if [ -e '$HA_UP' ]; then
+    S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n'
+    up=0; \$S '$HA_UP' $UPFLAGS --expect-dir '$LOCAL_DIR' || up=\$?
+  fi
+  case \$up in
+    0) ;;
+    3) docker compose $PROFILE up -d --no-build --pull never --remove-orphans ;;
+    4) echo 'HA role is not primary on the Local server: only its database was started'; exit 10 ;;
+    *) echo \"deploy-up.sh failed (exit \$up): stack not started\" >&2; exit 1 ;;
+  esac" || rc=$?
+if [ "$rc" = 10 ]; then
+  "${SSH[@]}" "echo '$TAG' > '$LOCAL_DIR/.deployed_tag'"
+  echo "Deployed $TAG (images only: the Local server is not primary, its role guard keeps the app stopped)."
+  exit 0
+fi
+[ "$rc" = 0 ] || exit "$rc"
 
 step "7/7 Wait for the app to be healthy"
 if [ "$DRY" = 1 ]; then echo "+ (poll airlink-backend-golden health)"; exit 0; fi

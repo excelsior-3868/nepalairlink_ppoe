@@ -17,6 +17,7 @@ MT_USER=ha
 MT_PASS=secret
 MT_PINNED_KEY=abc123
 EOT
+  _ha_compose_fixture
   export HA_ENV="$TMP/ha.env" HA_RETRY_SLEEP=0 HA_RETRY_MAX=3
   echo 1 > "$TMP/stub.docker.out"                     # read_only=1, no replication lines unless out.1 sets them
   [ -n "$2" ] && echo "$2" > "$HA_DIR/role"
@@ -208,4 +209,46 @@ test_promote_read_only_failure_keeps_marker() {
   [ "$rc" -ne 0 ] || { echo "    expected non-zero exit"; return 1; }
   assert_eq "$(cat "$HA_DIR/role")" secondary
   assert_not_contains "$(_pcalls)" "up -d"
+}
+test_promote_waits_for_role_guard_lock_and_refuses_when_busy() {
+  _promote_env vps secondary; _promote_router_ok
+  exec 8>"$HA_DIR/role-guard.lock"; flock -n 8
+  local rc=0; HA_GUARD_LOCK_WAIT=0 _promote_run --reason auto || rc=$?
+  exec 8>&-
+  assert_eq "$rc" 1
+  [ ! -e "$TMP/order.log" ]                                  # no export, no SQL, no radmin
+  assert_eq "$(cat "$HA_DIR/role")" secondary
+  assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "role guard is busy"
+}
+test_promote_holds_role_guard_lock_until_the_guard_runs() {
+  _promote_env vps secondary; _promote_router_ok
+  # the fake guard checks the lock is free again when promote hands over to it
+  cat > "$TMP/fake-guard" <<EOT
+#!/usr/bin/env bash
+if flock -n "$HA_DIR/role-guard.lock" true; then echo free > "$TMP/guard.lock-state"; else echo held > "$TMP/guard.lock-state"; fi
+EOT
+  chmod +x "$TMP/fake-guard"; export HA_GUARD_CMD="$TMP/fake-guard"
+  # every docker call of the DB steps (status, read_only, STOP/RESET SLAVE, read_only=OFF) sees it held
+  mkdir -p "$TMP/bin"
+  cat > "$TMP/bin/docker" <<EOT
+#!/usr/bin/env bash
+if flock -n "$HA_DIR/role-guard.lock" true; then echo free >> "$TMP/docker.lock-state"; else echo held >> "$TMP/docker.lock-state"; fi
+exec "$TESTS_DIR/stubs/docker" "\$@"
+EOT
+  chmod +x "$TMP/bin/docker"; export PATH="$TMP/bin:$PATH"
+  echo "Slave_IO_Running: Yes" > "$TMP/stub.docker.out.1"
+  _promote_run --reason auto
+  assert_eq "$(cat "$HA_DIR/role")" primary
+  assert_eq "$(sort -u "$TMP/docker.lock-state")" held
+  assert_eq "$(cat "$TMP/guard.lock-state")" free
+}
+test_promote_mikrotik_export_is_mode_600() {
+  _promote_env vps secondary; _promote_router_ok
+  ( umask 022; _promote_run --reason auto )
+  f="$(ls "$HA_DIR"/mikrotik-export-*.rsc)"
+  assert_eq "$(stat -c %a "$f")" 600
+}
+test_ha_watch_unit_timeout_covers_promote() {
+  # promote worst case: guard lock wait 120 s + guard + 20 MikroTik retries x 30 s
+  grep -q '^TimeoutStartSec=1800$' "$REPO_ROOT/deploy/ha/systemd/golden-ha-watch.service"
 }

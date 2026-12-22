@@ -108,6 +108,7 @@ if [ "$PHASE" = full ]; then
 HA_SITE=vps
 HA_DIR=$HA_TMP
 COMPOSE_DIR=$HA_TMP
+COMPOSE_FILE=docker-compose.golden.yml
 DB_CONTAINER=$REP
 RADIUS_CONTAINER=none
 MT_URL=https://127.0.0.1

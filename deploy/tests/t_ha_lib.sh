@@ -1,3 +1,22 @@
+# _ha_compose_fixture [env file]: compose files for ha_compose's project check in $TMP/compose
+# (docker-compose.yml = the Local project, docker-compose.golden.yml = the VPS project); a VPS env file
+# gets COMPOSE_FILE=docker-compose.golden.yml (required there).
+_ha_compose_fixture() {
+  local f="${1:-$TMP/ha.env}"
+  mkdir -p "$TMP/compose"
+  echo "name: airlink3-golden-local" > "$TMP/compose/docker-compose.yml"
+  echo "name: airlink3-golden" > "$TMP/compose/docker-compose.golden.yml"
+  if grep -q '^HA_SITE=vps' "$f" && ! grep -q '^COMPOSE_FILE=' "$f"; then
+    echo "COMPOSE_FILE=docker-compose.golden.yml" >> "$f"
+  fi
+  return 0
+}
+# _ha_set_site <local|vps> [env file]: switch HA_SITE in an env file, COMPOSE_FILE following it.
+_ha_set_site() {
+  local f="${2:-$TMP/ha.env}"
+  sed -i -e "s/^HA_SITE=.*/HA_SITE=$1/" -e '/^COMPOSE_FILE=/d' "$f"
+  _ha_compose_fixture "$f"
+}
 _ha_env() {
   export HA_DIR="$TMP/ha"; mkdir -p "$HA_DIR"
   cat > "$TMP/ha.env" <<EOF
@@ -14,6 +33,7 @@ HA_ALERT_WEBHOOK=${1-}
 DB_ROOT_PASSWORD=rootpw
 HA_ADMIN_PASSWORD=adminpw
 EOF
+  _ha_compose_fixture
   source "$REPO_ROOT/deploy/ha/lib/ha.sh"
   ha_load_env "$TMP/ha.env"
 }
@@ -110,6 +130,58 @@ test_ha_compose_and_radmin() {
   c="$(cat "$TMP/calls.log")"
   assert_contains "$c" "compose --project-directory $TMP/compose ps"
   assert_contains "$c" "exec golden-radius radmin -e show client list"
+}
+test_ha_load_env_vps_requires_compose_file() {
+  _ha_env
+  sed -i 's/^HA_SITE=local/HA_SITE=vps/' "$TMP/ha.env"
+  out="$( (ha_load_env "$TMP/ha.env") 2>&1 )" && return 1
+  assert_contains "$out" "COMPOSE_FILE"
+  echo "COMPOSE_FILE=docker-compose.golden.yml" >> "$TMP/ha.env"
+  ( unset COMPOSE_FILE; ha_load_env "$TMP/ha.env" )
+}
+test_ha_load_env_refuses_placeholders_in_secrets() {
+  _ha_env
+  for kv in MT_PASS=@MT_PASS@ MT_USER=@MT_USER@ MT_PINNED_KEY=@MT_PINNED_KEY@ HA_ADMIN_PASSWORD=@HA_ADMIN_PASSWORD@ \
+            REPL_GOLDEN_PASSWORD=@REPL_GOLDEN_PASSWORD@ RESYNC_GOLDEN_PASSWORD=@RESYNC_GOLDEN_PASSWORD@ \
+            MT_URL=https://@MIKROTIK_ADDRESS@; do
+    cp "$TMP/ha.env" "$TMP/p.env"; echo "$kv" >> "$TMP/p.env"
+    out="$( (ha_load_env "$TMP/p.env") 2>&1 )" && { echo "    accepted $kv"; return 1; }
+    assert_contains "$out" "placeholder" "($kv)"
+  done
+  # an @ inside a real value is fine
+  cp "$TMP/ha.env" "$TMP/p.env"; echo "MT_PASS=a@b@c" >> "$TMP/p.env"
+  ( ha_load_env "$TMP/p.env" )
+}
+test_ha_compose_asserts_project_per_site() {
+  _ha_env; use_stubs
+  # Local: docker-compose.yml (+ override by docker's own lookup), project airlink3-golden-local
+  assert_eq "$(ha_compose_project)" airlink3-golden-local
+  ha_compose ps
+  assert_contains "$(cat "$TMP/calls.log")" "compose --project-directory $TMP/compose ps"
+  # VPS: COMPOSE_FILE is passed explicitly as -f, project airlink3-golden
+  rm -f "$TMP/calls.log"
+  HA_SITE=vps COMPOSE_FILE=docker-compose.golden.yml ha_compose ps
+  assert_contains "$(cat "$TMP/calls.log")" "compose --project-directory $TMP/compose -f $TMP/compose/docker-compose.golden.yml ps"
+  # VPS without COMPOSE_FILE would drive docker-compose.yml: another project, refused, docker never called
+  rm -f "$TMP/calls.log"
+  echo "name: airlink3" > "$TMP/compose/docker-compose.yml"
+  rc=0; out="$(HA_SITE=vps COMPOSE_FILE= ha_compose up -d 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "is 'airlink3', expected 'airlink3-golden'"
+  [ ! -e "$TMP/calls.log" ]
+  # Local pointed at the VPS file: refused too
+  rc=0; HA_SITE=local COMPOSE_FILE=docker-compose.golden.yml ha_compose ps >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  # COMPOSE_PROJECT_NAME in the compose .env wins over name: (as in docker compose)
+  echo "name: airlink3-golden-local" > "$TMP/compose/docker-compose.yml"
+  echo 'COMPOSE_PROJECT_NAME="other"' > "$TMP/compose/.env"
+  rc=0; ha_compose ps >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  # no compose file at all: refused
+  rm -f "$TMP/compose/.env" "$TMP/compose/"*.yml
+  rc=0; ha_compose ps >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  [ ! -e "$TMP/calls.log" ]
 }
 test_ha_json_get() {
   _ha_env

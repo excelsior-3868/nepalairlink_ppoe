@@ -166,6 +166,7 @@ MT_PINNED_KEY=abc123
 HA_ADMIN_PASSWORD=adminpw
 REPL_GOLDEN_PASSWORD=replpw
 EOT
+  _ha_compose_fixture
   export HA_ENV="$TMP/ha.env" HA_POLL=0 HA_GUARD_LOCK_WAIT=0
   [ -n "$2" ] && echo "$2" > "$HA_DIR/role"
   return 0

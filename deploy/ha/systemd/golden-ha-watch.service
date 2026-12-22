@@ -4,5 +4,5 @@ After=docker.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=900
+TimeoutStartSec=1800
 ExecStart=/opt/golden-ha/deploy/ha/ha-watch.sh

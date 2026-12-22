@@ -14,6 +14,7 @@ MT_USER=ha
 MT_PASS=secret
 MT_PINNED_KEY=abc123
 EOT
+  _ha_compose_fixture
   [ -n "${1:-}" ] && echo "$1" > "$HA_DIR/role"
   export HA_ENV="$TMP/ha.env" STATE_DIR="$TMP/state" MSS_CLAMP_SCRIPT="$TMP/bin/clamp.sh"
   printf '#!/bin/sh\necho clamp >> "$TMP/clamp.log"\n' > "$TMP/bin/clamp.sh"; chmod +x "$TMP/bin/clamp.sh"
@@ -158,6 +159,7 @@ test_compose_golden_jobs_service() {
 # --- radacct-retention.sh: detail files are one per day per NAS, so gzip + age out instead of logrotate ---
 RET="$REPO_ROOT/deploy/ha/radacct-retention.sh"
 _radacct_tree() {
+  export HA_ENV="$TMP/no-ha.env"          # never the host's /etc/golden-ha/ha.env
   export RADACCT_DIR="$TMP/radacct"
   mkdir -p "$RADACCT_DIR"/{10.0.0.1,192.168.5.9,golden-buffer,notanip}
   for d in 10.0.0.1 192.168.5.9 golden-buffer notanip; do
@@ -193,4 +195,28 @@ test_radacct_idempotent() {
   before="$(cd "$RADACCT_DIR" && find . -type f | sort)"; out="$(bash "$RET")"
   assert_eq "$(cd "$RADACCT_DIR" && find . -type f | sort)" "$before"
   assert_contains "$out" "gzipped 0"; assert_contains "$out" "deleted 0"
+}
+test_radacct_refuses_on_vps() {
+  _radacct_tree
+  printf 'HA_SITE=vps\n' > "$TMP/vps.env"
+  rc=0; out="$(HA_ENV="$TMP/vps.env" bash "$RET" 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "refusing"
+  [ -f "$RADACCT_DIR/10.0.0.1/detail-ancient" ] && [ -f "$RADACCT_DIR/10.0.0.1/detail-old" ]
+}
+test_radacct_default_dir_is_the_local_radius_logs_volume() {
+  export HA_ENV="$TMP/no-ha.env"; unset RADACCT_DIR
+  mkdir -p "$TMP/vol/radacct/10.0.0.1" "$TMP/bin"
+  echo v > "$TMP/vol/radacct/10.0.0.1/detail-ancient"; touch -d '40 days ago' "$TMP/vol/radacct/10.0.0.1/detail-ancient"
+  printf '#!/usr/bin/env bash\necho "docker $*" >> "$TMP/calls.log"\n[ "$*" = "volume inspect -f {{.Mountpoint}} airlink3-golden-local_radius_logs" ] && echo "$TMP/vol"\nexit 0\n' > "$TMP/bin/docker"
+  chmod +x "$TMP/bin/docker"
+  out="$(PATH="$TMP/bin:$PATH" bash "$RET")"
+  assert_contains "$out" "dir $TMP/vol/radacct"
+  [ ! -e "$TMP/vol/radacct/10.0.0.1/detail-ancient" ]
+  # no such volume (e.g. the VPS): nothing to do
+  out="$(PATH="$TMP/bin:$PATH" RADACCT_VOLUME=missing bash "$RET")"
+  assert_contains "$out" "volume missing not found"
+  # the volume is the Local stack's radius_logs, mounted at /var/log/freeradius in its freeradius
+  grep -q -- '- radius_logs:/var/log/freeradius' "$REPO_ROOT/docker-compose.local.yml"
+  grep -q '^name: airlink3-golden-local' "$REPO_ROOT/docker-compose.local.yml"
 }
