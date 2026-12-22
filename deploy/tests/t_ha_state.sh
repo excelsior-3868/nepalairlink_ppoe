@@ -294,6 +294,7 @@ test_install_ha_env_compose_file_and_guard_jobs() {
   r="$(_staged_install vps)"
   assert_eq "$(grep '^HA_GUARD_JOBS=' "$r/etc/golden-ha/ha.env")" "HA_GUARD_JOBS=0"
   grep -q '^COMPOSE_FILE=docker-compose.golden.yml$' "$r/etc/golden-ha/ha.env"
+  _mt_seed "$r"
   HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" --enable >/dev/null 2>&1
   assert_eq "$(grep '^HA_GUARD_JOBS=' "$r/etc/golden-ha/ha.env")" "HA_GUARD_JOBS=1"
   assert_eq "$(stat -c %a "$r/etc/golden-ha/ha.env")" 600
@@ -324,7 +325,9 @@ test_install_ha_env_example_is_placeholder_only() {
   done
   grep -q '^HA_SITE=@HA_SITE@' "$ex"
   grep -q '^HA_DIR=@HA_DIR@' "$ex"
-  grep -q '^MT_PASS=@' "$ex"
+  grep -qx 'MT_PASS=' "$ex"; grep -qx 'MT_URL=' "$ex"; grep -qx 'HA_ADMIN_PASSWORD=' "$ex"
+  # no secret placeholder (they would make ha_load_env die): only the installer-rendered keys keep @...@
+  ! grep -Ev '^(HA_SITE|HA_DIR|COMPOSE_DIR)=' "$ex" | grep -Eq '^[A-Z_]+=.*@[A-Z_]+@'
   grep -q '^@COMPOSE_FILE_LINE@$' "$ex"
   grep -q '^HA_GUARD_JOBS=0$' "$ex"
 }
@@ -493,9 +496,16 @@ _cron_stub() { # content of the fake root crontab
   printf '#!/usr/bin/env bash\nif [ "$1" = -l ]; then cat "$TMP/crontab.txt"; else cat > "$TMP/crontab.txt"; fi\n' > "$TMP/bin-crontab"
   chmod +x "$TMP/bin-crontab"; export HA_CRONTAB="$TMP/bin-crontab"
 }
+# _mt_seed [root]: MikroTik login filled in root's ha.env (default $HA_INSTALL_ROOT), as before a real --enable.
+_mt_seed() {
+  local e="${1:-$HA_INSTALL_ROOT}/etc/golden-ha/ha.env"
+  mkdir -p "$(dirname "$e")"; touch "$e"
+  sed -i '/^MT_\(URL\|USER\|PASS\|PINNED_KEY\)=/d' "$e"
+  printf 'MT_URL=https://10.0.0.1\nMT_USER=ha\nMT_PASS=s\nMT_PINNED_KEY=sha256//abc=\n' >> "$e"
+}
 _OLD='*/2 * * * * /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /usr/local/sbin/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1'
 test_install_replaces_old_root_crontab_ovpn_line_once() {
-  _cron_stub "$(printf '0 3 * * * /usr/local/bin/other.sh\n%s\n5 5 * * * /bin/true' "$_OLD")"
+  _cron_stub "$(printf '0 3 * * * /usr/local/bin/other.sh\n%s\n5 5 * * * /bin/true' "$_OLD")"; _mt_seed
   bash "$INSTALL_HA" --site local --enable >/dev/null 2>&1
   [ "$(grep -c '^[^#].*ovpn-health.sh' "$TMP/crontab.txt")" = 0 ]
   [ "$(grep -c '^# replaced by /etc/cron.d/golden-ha: .*ovpn-health.sh' "$TMP/crontab.txt")" = 1 ]
@@ -506,7 +516,7 @@ test_install_replaces_old_root_crontab_ovpn_line_once() {
   [ "$(grep -c 'ovpn-health.sh' "$HA_INSTALL_ROOT/etc/cron.d/golden-ha")" = 1 ]
 }
 test_install_ovpn_cron_replacement_is_idempotent() {
-  _cron_stub "$_OLD"
+  _cron_stub "$_OLD"; _mt_seed
   bash "$INSTALL_HA" --site local --enable >/dev/null 2>&1
   cp "$TMP/crontab.txt" "$TMP/after1"
   bash "$INSTALL_HA" --site local --enable >/dev/null 2>&1
@@ -518,7 +528,7 @@ test_install_dry_run_lists_the_crontab_replacement() {
   assert_contains "$out" "crontab: comment out the existing root-crontab ovpn-health.sh line"
 }
 test_install_staged_run_never_touches_real_crontab() {
-  unset HA_CRONTAB
+  unset HA_CRONTAB; _mt_seed
   out="$(bash "$INSTALL_HA" --site local --enable 2>&1)"
   assert_contains "$out" "root crontab not touched"
 }

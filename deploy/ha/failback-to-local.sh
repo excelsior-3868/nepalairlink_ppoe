@@ -47,6 +47,7 @@ refuse() { sw_status failed 0 "fail-back refused: $*"; exit 1; }
 [ "$HA_SITE" = vps ] || refuse "HA_SITE=$HA_SITE (VPS only)"
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"
 [ -n "${REPL_GOLDEN_PASSWORD:-}" ] || refuse "REPL_GOLDEN_PASSWORD is not set"
+ha_mt_configured || refuse "MikroTik not configured (MT_URL, MT_USER, MT_PASS, MT_PINNED_KEY empty in ha.env)"
 ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-30}" || refuse "the role guard is busy"
 ha_lock switch || refuse "another switch is running"
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"

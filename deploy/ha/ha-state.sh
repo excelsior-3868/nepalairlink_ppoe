@@ -70,7 +70,8 @@ sq="$(sed -n 's/^ *Slave_SQL_Running: //p' <<<"$st" | head -1)"
 lag="$(sed -n 's/^ *Seconds_Behind_Master: //p' <<<"$st" | head -1)"
 
 # --- MikroTik ---
-mt_reach=false; mt_order=""
+mt_reach=false; mt_order=""; mt_conf=false
+ha_mt_configured && mt_conf=true   # not configured: mt_* answer unreachable without a call
 if order="$(mt_radius_order 2>/dev/null)"; then mt_reach=true; mt_order="$order"; fi
 
 # --- frozen flag (freeze-vps.sh): its mtime is when the VPS was frozen ---
@@ -82,7 +83,7 @@ actions="$(ha_agent_actions | paste -sd' ' -)"
 
 tmp="$HA_DIR/ha-state.json.tmp.$$"
 if ! ACTIONS="$actions" FROZEN_AT="$frozen_at" SITE="$HA_SITE" ROLE="$role" PEER_ROLE="$peer_role" TUNNEL_UP="$tunnel_up" SINCE="$since" \
-     IO="$io" SQ="$sq" LAG="$lag" MT_REACH="$mt_reach" MT_ORDER="$mt_order" \
+     IO="$io" SQ="$sq" LAG="$lag" MT_REACH="$mt_reach" MT_ORDER="$mt_order" MT_CONF="$mt_conf" \
      TAKEOVER="$takeover" ORPHANS="$orphans" python3 -c '
 import json, os, time
 E = os.environ
@@ -121,7 +122,7 @@ if order and order[0] in ("local", "vps"):
         primary = first
 d = {"site": site, "role": role, "peer_role": peer_role, "primary": primary, "since": since,
      "replication": repl, "tunnel_up": E["TUNNEL_UP"] == "true",
-     "mikrotik": {"reachable": E["MT_REACH"] == "true", "radius_order": order},
+     "mikrotik": {"configured": E["MT_CONF"] == "true", "reachable": E["MT_REACH"] == "true", "radius_order": order},
      "last_takeover": last, "orphans": orphans,
      "actions_allowed": E["ACTIONS"].split(),
      "frozen": E["FROZEN_AT"] != "",

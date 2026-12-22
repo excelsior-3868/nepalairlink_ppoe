@@ -23,6 +23,11 @@ done
 case "$REASON" in auto|planned|manual) ;; *) echo "promote-vps.sh: --reason must be auto|planned|manual" >&2; exit 2 ;; esac
 
 if [ "$HA_SITE" != vps ]; then ha_log "refusing to promote: HA_SITE=$HA_SITE (VPS only)"; exit 1; fi
+if ! ha_mt_configured; then
+  m="promote refused: MikroTik not configured (MT_URL, MT_USER, MT_PASS, MT_PINNED_KEY empty in ha.env): VPS NOT promoted"
+  if [ "$DRY" = 1 ]; then ha_log "DRY: alert crit $m"; else ha_alert crit "$m"; fi
+  exit 1
+fi
 ha_lock promote || { ha_log "another promote is running; nothing to do"; exit 0; }
 
 act() { if [ "$DRY" = 1 ]; then ha_log "DRY: $*"; else "$@"; fi; }

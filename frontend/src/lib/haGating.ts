@@ -11,7 +11,8 @@ export interface HaState {
   since: string | null
   replication: { lag_s: number | null; io?: string; sql?: string } | null
   tunnel_up: boolean
-  mikrotik: { reachable: boolean; radius_order: string[] }
+  /** configured: false = no MikroTik login in ha.env yet (before the cut-over); absent = configured. */
+  mikrotik: { configured?: boolean; reachable: boolean; radius_order: string[] }
   last_takeover: { at: string; reason: string } | null
   orphans: HaOrphan[]
   frozen?: boolean
@@ -40,6 +41,7 @@ export function switchToLocalBlocker(s: HaState): string | null {
   if (s.peer_role !== 'standby') return 'The Local server is not a standby'
   if (s.replication?.lag_s !== 0) return 'Replication is not caught up'
   if (!s.tunnel_up) return 'The tunnel is down'
+  if (s.mikrotik.configured === false) return 'The MikroTik is not configured'
   if (!s.mikrotik.reachable) return 'The MikroTik is not reachable'
   if (!s.orphans.every((o) => o.reviewed_by)) return 'Review saved writes first'
   return null
@@ -64,6 +66,12 @@ export function unfreezeBlocker(s: HaState): string | null {
   if (s.site !== 'vps') return 'Unfreeze is only available on the VPS'
   if (!s.frozen) return 'The VPS is not frozen'
   return null
+}
+
+/** Status line text for the router. */
+export function mikrotikLabel(s: HaState): string {
+  if (s.mikrotik.configured === false) return 'not configured'
+  return s.mikrotik.reachable ? 'reachable' : 'not reachable'
 }
 
 /** Confirm is allowed only on an exact phrase and a 6-digit authenticator code. */

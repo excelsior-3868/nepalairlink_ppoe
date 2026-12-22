@@ -44,6 +44,7 @@ refuse() { sw_status failed 0 "planned takeover refused: $*"; exit 1; }
 
 [ "$HA_SITE" = local ] || refuse "HA_SITE=$HA_SITE (Local only)"
 [ "$(ha_role_get)" = primary ] || refuse "the Local role is '$(ha_role_get)', not primary"
+ha_mt_configured || refuse "MikroTik not configured (MT_URL, MT_USER, MT_PASS, MT_PINNED_KEY empty in ha.env)"
 ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-30}" || refuse "the role guard is busy"
 ha_lock switch || refuse "another switch is running"
 [ "$(ha_role_get)" = primary ] || refuse "the Local role is '$(ha_role_get)', not primary"

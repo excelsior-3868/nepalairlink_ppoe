@@ -173,8 +173,12 @@ other stack. `ha_load_env` also refuses any secret still holding its `@...@` pla
 machine its own `server_id` (both files boot `read_only=ON`); two servers with the same id cannot replicate, and
 `repl-seed.sh` refuses before wiping anything if they match.
 
-Also fill `MT_URL`, `MT_USER`, `MT_PASS`, `MT_PINNED_KEY`, `HA_ADMIN_PASSWORD`, `REPL_GOLDEN_PASSWORD`,
-`RESYNC_GOLDEN_PASSWORD` and (VPS, optional) `HA_ALERT_WEBHOOK`. The installer writes `HA_DIR` into `COMPOSE_DIR/.env`
+The installer renders the secrets **empty** (the file loads as is; no `@...@` placeholder). Fill `HA_ADMIN_PASSWORD`,
+`REPL_GOLDEN_PASSWORD`, `RESYNC_GOLDEN_PASSWORD` before 1.6 (`apply-golden-ha-sql.sh` refuses empty ones) and, VPS optional,
+`HA_ALERT_WEBHOOK`. `MT_URL`, `MT_USER`, `MT_PASS`, `MT_PINNED_KEY` may stay empty until the router user from 1.1 exists
+(no router change is allowed before that): while `HA_AGENT_ACTIONS` is restricted the MikroTik then counts as "not configured"
+(no call is made, the HA page shows "MikroTik: not configured", promote / fail-back / planned takeover refuse). Fill them before
+T+80: `install-ha.sh --enable` refuses while any is empty, and with `HA_AGENT_ACTIONS=all` every script requires them. The installer writes `HA_DIR` into `COMPOSE_DIR/.env`
 (the compose `.env`); because it read `COMPOSE_DIR` from the checkout path on this first run, **re-run the same install command
 once more after editing ha.env** (it keeps your secrets and now writes `HA_DIR` into the right `.env`):
 

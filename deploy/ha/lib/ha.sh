@@ -4,7 +4,11 @@ LOCAL_IP=172.16.17.17
 VPS_IP=169.58.174.21
 export LOCAL_IP VPS_IP
 
-_HA_REQUIRED_KEYS="HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER MT_URL MT_USER MT_PASS MT_PINNED_KEY"
+_HA_REQUIRED_KEYS="HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER"
+# MikroTik REST access: required only with HA_AGENT_ACTIONS=all (after the cut-over). Before that they may be
+# empty (the golden-ha router user does not exist yet): every mt_* call then answers "unreachable" (exit 2)
+# without contacting the router, and the scripts that change the router refuse (ha_require_mt).
+_HA_MT_KEYS="MT_URL MT_USER MT_PASS MT_PINNED_KEY"
 
 # Keys whose installer placeholder (@NAME@) must have been replaced by a real value before any script runs.
 _HA_SECRET_KEYS="MT_USER MT_PASS MT_PINNED_KEY HA_ADMIN_PASSWORD REPL_GOLDEN_PASSWORD RESYNC_GOLDEN_PASSWORD"
@@ -21,7 +25,7 @@ _ha_test_fence() {
   case "$2" in ""|/) echo "ha: test context (HA_TESTING=1): $1 is '${2}': refusing" >&2; exit 1 ;; esac
   p="$(realpath -m "$2")"
   case "$p" in
-    "$root"/*) [ "$root" != / ] && return 0 ;;
+    "$root"|"$root"/*) [ "$root" != / ] && return 0 ;;   # the test's own temp dir, or below it
   esac
   echo "ha: test context (HA_TESTING=1): $1 $2 is outside the test root $root: refusing" >&2
   exit 1
@@ -38,15 +42,32 @@ ha_load_env() {
   for k in $_HA_REQUIRED_KEYS; do
     [ -n "${!k:-}" ] || { echo "ha: missing key $k in $file" >&2; return 1; }
   done
+  if ha_agent_full; then
+    for k in $_HA_MT_KEYS; do
+      [ -n "${!k:-}" ] || { echo "ha: missing key $k in $file (required with HA_AGENT_ACTIONS=all: MikroTik access)" >&2; return 1; }
+    done
+  fi
   for k in $_HA_SECRET_KEYS; do
     [[ "${!k:-}" =~ ^@.*@$ ]] && { echo "ha: key $k in $file is still the placeholder ${!k}: fill it in" >&2; return 1; }
   done
-  case "$MT_URL" in *@MIKROTIK_ADDRESS@*) echo "ha: key MT_URL in $file is still the placeholder: fill it in" >&2; return 1 ;; esac
+  case "${MT_URL:-}" in *@MIKROTIK_ADDRESS@*) echo "ha: key MT_URL in $file is still the placeholder: fill it in" >&2; return 1 ;; esac
   # The VPS checkout holds several compose files (docker-compose.yml is another stack): never guess.
   if [ "$HA_SITE" = vps ] && [ -z "${COMPOSE_FILE:-}" ]; then
     echo "ha: missing key COMPOSE_FILE in $file (VPS: docker-compose.golden.yml)" >&2; return 1
   fi
   export HA_ALERT_WEBHOOK="${HA_ALERT_WEBHOOK:-}"
+}
+
+# ha_mt_configured: all four MikroTik keys set (empty = not configured yet, allowed before the cut-over).
+ha_mt_configured() {
+  local k
+  for k in $_HA_MT_KEYS; do [ -n "${!k:-}" ] || return 1; done
+}
+# ha_require_mt <what>: exit status 1 with a clear message when the MikroTik is not configured.
+ha_require_mt() {
+  ha_mt_configured && return 0
+  echo "ha: $1 refused: MikroTik not configured (MT_URL, MT_USER, MT_PASS, MT_PINNED_KEY empty in ha.env): fill them in first" >&2
+  return 1
 }
 
 ha_log() {

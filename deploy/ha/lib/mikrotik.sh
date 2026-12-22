@@ -1,10 +1,19 @@
 # RouterOS v7 REST client for the Golden HA scripts. Sourced after ha.sh, never executed.
-# Needs MT_URL MT_USER MT_PASS MT_PINNED_KEY (ha_load_env) and LOCAL_IP/VPS_IP (ha.sh).
+# Needs MT_URL MT_USER MT_PASS MT_PINNED_KEY (ha_load_env) and LOCAL_IP/VPS_IP (ha.sh). With any of them
+# empty (not configured, allowed before the cut-over) every call answers "unreachable" (exit 2) without
+# running curl; "MikroTik not configured" is logged once (note HA_DIR/mikrotik-unconfigured.logged).
 
 # _mt_curl <method> <path> [json]: raw body on stdout. Exit 0 ok, 2 on refused TLS pin or curl failure.
 _mt_curl() {
-  local method="$1" path="$2" data="${3:-}" cred rc=0
-  if [ -z "${MT_PINNED_KEY:-}" ]; then ha_log "mikrotik: MT_PINNED_KEY empty, refusing unpinned TLS"; return 2; fi
+  local method="$1" path="$2" data="${3:-}" cred rc=0 note="$HA_DIR/mikrotik-unconfigured.logged"
+  if ! ha_mt_configured; then
+    if [ ! -e "$note" ]; then
+      ha_log "mikrotik: MikroTik not configured (MT_URL/MT_USER/MT_PASS/MT_PINNED_KEY empty): treated as unreachable, no call made"
+      : > "$note" 2>/dev/null || true
+    fi
+    return 2
+  fi
+  rm -f "$note" 2>/dev/null || true
   local args=(-sS -m 5 -k --pinnedpubkey "$MT_PINNED_KEY" -K - -X "$method")
   [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
   # Credentials go via a curl config on stdin so the password never appears on argv.

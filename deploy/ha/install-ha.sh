@@ -241,7 +241,7 @@ ha_env_write() {
   else
     [ "$DRY_RUN" = 1 ] && echo "+ note: an existing $HA_ENV_FILE is kept (secrets untouched); only HA_SITE and HA_DIR=$dir are set in place (VPS: COMPOSE_FILE when missing)"
     render_ha_env | write_file "$HA_ENV_FILE" 600
-    [ "$DRY_RUN" = 1 ] || log "note: fill in the @...@ placeholders in $HA_ENV_FILE (MikroTik login, DB passwords)"
+    [ "$DRY_RUN" = 1 ] || log "note: fill in the empty secrets in $HA_ENV_FILE: the DB passwords before apply-golden-ha-sql.sh, MT_URL/MT_USER/MT_PASS/MT_PINNED_KEY before --enable"
   fi
   # Cut-over: the guard now owns golden-jobs too (the host cron lines are retired at the same time), and
   # the agent carries out every HA page action and the peer requests.
@@ -424,6 +424,19 @@ ha_main() {
       die "this node is frozen ($(ha_dir_for_site)/frozen) and its role is '${marker:-unknown}', not primary: nothing changed; clear the flag with /opt/golden-ha/deploy/ha/freeze-vps.sh --clear (runbook T+60), then re-run the installer"
     fi
     die "this node is frozen ($(ha_dir_for_site)/frozen): nothing changed; unfreeze it first (Settings -> High Availability, or freeze-vps.sh --unfreeze), then re-run the installer"
+  fi
+  # Cut-over needs the MikroTik login (the agent, guard and watch act on the router from then on).
+  if [ "$ENABLE" = 1 ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      echo "+ check: MT_URL, MT_USER, MT_PASS, MT_PINNED_KEY filled in $HA_ENV_FILE (else --enable refuses)"
+    else
+      local k v missing=""
+      for k in MT_URL MT_USER MT_PASS MT_PINNED_KEY; do
+        v="$(sed -n "s/^$k=//p" "$HA_ENV_FILE" 2>/dev/null | tail -n1)"
+        if [ -z "$v" ] || [[ "$v" == *@*@* && "$v" =~ @[A-Z_]+@ ]]; then missing="$missing $k"; fi
+      done
+      [ -z "$missing" ] || die "--enable refused: MikroTik not configured in $HA_ENV_FILE (empty or placeholder:$missing): nothing changed; fill them in, then re-run with --enable"
+    fi
   fi
   ha_preflight
   # Render once, before any change: dies on bad/missing values (a --pubkey-file may be a pipe: read once).

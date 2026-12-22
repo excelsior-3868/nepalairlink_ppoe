@@ -538,6 +538,7 @@ test_install_agent_actions_default_and_enable() {
   sed -i '/^HA_AGENT_ACTIONS=/d' "$r/etc/golden-ha/ha.env"
   HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
   assert_eq "$(grep -c '^HA_AGENT_ACTIONS=freeze,unfreeze$' "$r/etc/golden-ha/ha.env")" 1
+  _mt_seed "$r"
   HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" --enable >/dev/null 2>&1
   assert_eq "$(grep '^HA_AGENT_ACTIONS=' "$r/etc/golden-ha/ha.env")" "HA_AGENT_ACTIONS=all"
   assert_eq "$(stat -c %a "$r/etc/golden-ha/ha.env")" 600

@@ -5,7 +5,7 @@ import { api, apiError } from '../lib/api'
 import { datet } from '../lib/format'
 import { PageTitle, GlassCard, Modal } from '../components/ui'
 import {
-  switchToLocalBlocker, takeOverBlocker, freezeBlocker, unfreezeBlocker, confirmReady,
+  switchToLocalBlocker, takeOverBlocker, freezeBlocker, unfreezeBlocker, confirmReady, mikrotikLabel,
   PHRASE_SWITCH_TO_LOCAL, PHRASE_TAKE_OVER, PHRASE_FREEZE, PHRASE_UNFREEZE,
 } from '../lib/haGating'
 import { useHaState } from '../lib/haState'
@@ -129,7 +129,7 @@ export default function HighAvailability() {
               {' · '}tunnel {state.tunnel_up ? 'up' : 'down'}
             </div>
             <div>
-              MikroTik: {state.mikrotik.reachable ? 'reachable' : 'not reachable'}
+              MikroTik: {mikrotikLabel(state)}
               {state.mikrotik.radius_order.length > 0 && <> · RADIUS order: {state.mikrotik.radius_order.map(SITE).join(', ')}</>}
             </div>
             {state.orphans.length > 0 && (
