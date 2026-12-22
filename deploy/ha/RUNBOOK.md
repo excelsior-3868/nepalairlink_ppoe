@@ -160,9 +160,17 @@ so correct it now:
 |---|---|---|
 | `HA_SITE` / `HA_DIR` | `local` / `/data/golden_billing/ha` | `vps` / `/var/lib/golden-ha` (set by the installer) |
 | `COMPOSE_DIR` | `/data/golden_billing` | `/home/airlink_golden` |
-| `COMPOSE_FILE` (add the line) | not needed (`docker-compose.yml`) | `docker-compose.golden.yml` |
+| `COMPOSE_FILE` | not needed (`docker-compose.yml` + override) | `docker-compose.golden.yml` (rendered by the installer; **required**: every HA script refuses to load ha.env without it on the VPS) |
 | `DB_CONTAINER` | `airlink-mariadb-golden` | `airlink-mariadb-golden` |
 | `RADIUS_CONTAINER` | `airlink-golden-freeradius` | `airlink-prod-freeradius` |
+| `HA_GUARD_JOBS` | `0` (the cut-over `--enable` writes `1`) | `0` (the cut-over `--enable` writes `1`) |
+| compose `.env` (not ha.env): `GOLDEN_DB_CNF`, written by the installer | `golden-primary.cnf` (`server_id=10`) | `golden-replica.cnf` (`server_id=20`) |
+
+`ha_compose` (role guard, switches, deploys) drives only compose project `airlink3-golden` (VPS) or `airlink3-golden-local`
+(Local) and refuses anything else, so a wrong `COMPOSE_DIR`/`COMPOSE_FILE` fails loudly instead of touching the VPS's
+other stack. `ha_load_env` also refuses any secret still holding its `@...@` placeholder. `GOLDEN_DB_CNF` gives each
+machine its own `server_id` (both files boot `read_only=ON`); two servers with the same id cannot replicate, and
+`repl-seed.sh` refuses before wiping anything if they match.
 
 Also fill `MT_URL`, `MT_USER`, `MT_PASS`, `MT_PINNED_KEY`, `HA_ADMIN_PASSWORD`, `REPL_GOLDEN_PASSWORD`,
 `RESYNC_GOLDEN_PASSWORD` and (VPS, optional) `HA_ALERT_WEBHOOK`. The installer writes `HA_DIR` into `COMPOSE_DIR/.env`
@@ -171,7 +179,7 @@ once more after editing ha.env** (it keeps your secrets and now writes `HA_DIR` 
 
 ```bash
 sudo bash /opt/golden-ha/deploy/ha/install-ha.sh --site local      # or: --site vps --egress-ip ... --pubkey-file ...
-grep '^HA_DIR=' /data/golden_billing/.env                           # Local;  VPS: /home/airlink_golden/.env
+grep -E '^(HA_DIR|GOLDEN_DB_CNF)=' /data/golden_billing/.env       # Local: golden-primary.cnf;  VPS: /home/airlink_golden/.env, golden-replica.cnf
 chmod 600 /etc/golden-ha/ha.env && stat -c '%a %U' /etc/golden-ha/ha.env     # 600 root
 bash -c '. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env && echo env ok'
 ```
@@ -209,16 +217,20 @@ ha_sql "SHOW COLUMNS FROM golden_ha.node_state LIKE 'desired_at'"      # one row
 Role marker: Local `ha_role_set fenced` (its guard stays off until T+80; an unset marker keeps Local read-only anyway);
 VPS `ha_role_set primary`. Check `cat "$HA_DIR/role"`.
 
-**VPS only, after the 1.12 deploy of the new image on the VPS** (marker is `primary`, the guard's designed state):
+**VPS only, right after the marker, before 1.10 and 1.12** (marker is `primary`, the guard's designed state):
 
 ```bash
+grep '^HA_GUARD_JOBS=' /etc/golden-ha/ha.env          # 0: the guard never starts golden-jobs (the host cron still runs those jobs)
+/opt/golden-ha/deploy/ha/role-guard.sh --dry-run      # read it: read_only OFF, radmin direct, up -d --no-deps --no-build app web queue scheduler nms
 systemctl enable --now golden-role-guard.timer
 ha_sql "SELECT @@read_only"          # 0
 docker ps --format '{{.Names}}' | grep -c golden
-ha_radmin "show module status golden_buffered"       # direct mode
+ha_radmin "show module status golden_buffered"       # direct mode (before 1.10 the module does not exist yet: the guard logs the radmin error, harmless)
 ```
 
-The VPS guard is on from here, so a reboot of the VPS never leaves Golden fenced. Do **not** enable `golden-ha-agent.path`
+The VPS guard is on from here, so a reboot of the VPS (or the 1.12 database recreate) never leaves Golden read-only, and
+the 1.10 rebuild of the shared FreeRADIUS is put back into direct mode within a minute. It never builds (`--no-build`) and,
+until `HA_GUARD_JOBS=1` (written only by the T+80 `--enable`), never starts `golden-jobs`. Do **not** enable `golden-ha-agent.path`
 (or `golden-ha-state.timer`, which also runs the agent's peer-request pass) on either server before T+80: from the HA page the agent
 can change the router, and no MikroTik change is allowed until the user approves. `golden-ha-watch.timer` and `golden-repl-monitor.timer`
 also stay off until T+80.
@@ -266,6 +278,7 @@ Check: every difference is understood (role-marker follow, NMS container name). 
 crontab -l | grep -c '^# replaced by /etc/cron.d/golden-ha'    # 1 on Local (on the VPS the line was commented at T+0 by hand: "#T0")
 crontab -l | grep -v '^#' | grep -c ovpn-health                  # 0
 grep -c ovpn-health /etc/cron.d/golden-ha                        # 1
+grep -c radacct-retention /etc/cron.d/golden-ha                  # 1 on Local, 0 on the VPS (its radacct volume is shared)
 ```
 
 ### 1.10 Shared FreeRADIUS rollout (Task 8, Mera repo)
@@ -274,6 +287,9 @@ Task 8 lives in the Mera repository, branch `feat/golden-ha-radius`, in the `/ho
 the **shared** `airlink-prod-freeradius`, which serves Mera, Annapurna and Golden: expect a ~10-30 s RADIUS gap
 for all three.
 
+- Only **after the VPS role guard is enabled** (1.6): `systemctl is-enabled golden-role-guard.timer` = enabled on the VPS.
+  It sets `golden_buffered` to direct mode (`fail`) every minute while the VPS is primary, whatever state the rebuilt
+  module starts in.
 - Only in the 01:00-04:00 NPT window.
 - **Never touch the uncommitted `max=32` edit in `/home/airlink_mera`.**
 - HA never stops this container; it only switches modes with `radmin`.
@@ -303,20 +319,57 @@ Check: one row (`UNIQUE` on `acctuniqueid`). No row: stop, add the unique index 
 ### 1.12 Deploy the same image tag to both servers
 
 Migrations run when the app starts (`RUN_MIGRATIONS=1`); the same tag on both servers means Local finds nothing to do
-at T+35. The backend migration `2026_12_22_000001` (permission `manage_high_availability`) runs with this normal
-deploy. **Only after** the hard gate holds on that server. Local: from the VPS with `deploy/ship-images.sh`
-(tunnel path in the Deployment Guide; `LOCAL_HOST=127.0.0.1`, `LOCAL_PORT=2223` once the tunnel is up). VPS: the
-normal deploy.
+at T+35. The backend migration `2026_12_22_000001` (permission `manage_high_availability`) runs with this deploy on the
+VPS. **Only after** the hard gate holds on that server and the VPS role guard is enabled (1.6).
+
+The new compose files recreate `golden-mariadb` with the HA config, which boots **`read_only=ON`**: an app started before
+the role guard opened the database would fail its migrations and stop (it is not restarted). So every deploy from here on
+starts the database alone, lets the guard apply the role, and only then starts the rest. `deploy/ha/deploy-up.sh` (installed
+in `/opt/golden-ha`) does exactly that; on a node whose marker is not `primary` it starts only the database.
+
+Pre-checks on the VPS (read-only; stop if any fails):
+
+```bash
+grep '^GOLDEN_DB_CNF=' /home/airlink_golden/.env           # golden-replica.cnf (written by install-ha.sh --site vps)
+grep '^COMPOSE_FILE=' /etc/golden-ha/ha.env                 # docker-compose.golden.yml
+docker network inspect airlink_golden_link -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}'   # a subnet containing 172.30.0.2 (172.30.0.0/16)
+docker network inspect airlink_golden_link -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'
+#   172.30.0.2 must be free or already airlink-mariadb-golden's: the new compose pins golden-mariadb there
+#   (the golden-link tunnel forwards to 172.30.0.2:3306). If airlink-prod-freeradius holds .2, stop and plan a window.
+```
+
+VPS deploy (from `/home/airlink_golden`, as root):
+
+```bash
+systemctl stop golden-role-guard.timer                        # pause during the deploy (stays enabled across reboots)
+git pull                                                      # (the merge, once the hard gate holds)
+docker compose -f docker-compose.golden.yml build
+/opt/golden-ha/deploy/ha/deploy-up.sh --expect-dir /home/airlink_golden
+#   = up -d --no-deps --no-build golden-mariadb; wait healthy; role-guard.sh (marker primary: read_only=OFF,
+#     radmin direct, guarded services up); then up -d --no-build --remove-orphans for the rest
+systemctl start golden-role-guard.timer
+```
+
+By hand, if `deploy-up.sh` is not available: `docker compose -f docker-compose.golden.yml up -d --no-deps golden-mariadb`,
+wait until `docker inspect -f '{{.State.Health.Status}}' airlink-mariadb-golden` says `healthy`,
+`/opt/golden-ha/deploy/ha/role-guard.sh` once, then `docker compose -f docker-compose.golden.yml up -d`. Every later VPS
+deploy uses the same sequence.
+
+Local: from the VPS with `deploy/ship-images.sh` (tunnel path in the Deployment Guide; `LOCAL_HOST=127.0.0.1`,
+`LOCAL_PORT=2223` once the tunnel is up; `LOCAL_DIR` = Local `COMPOSE_DIR`, `/data/golden_billing`). With the HA tooling
+installed there, ship-images hands the start to `deploy-up.sh`: the Local marker is `fenced`, so only its database starts
+(read-only) and the app stays down until T+35. The script says "images only" and records the tag.
 
 ```bash
 cat /data/golden_billing/.deployed_tag      # Local
 git -C /home/airlink_golden rev-parse --short HEAD   # VPS: same tag
-# read-only, on each server after the deploy: the HA migration ran
+# read-only, on the VPS after the deploy: the HA migration ran
 docker exec airlink-backend-golden php artisan migrate:status | grep 2026_12_22_000001      # shows "Ran"
 ```
 
 On the VPS run the deploy checks from the hard-gate section straight after it (`@@read_only` = 0, Golden containers up,
-`golden_buffered` mode direct), then enable the VPS role guard (1.6).
+`golden_buffered` mode direct). The same `migrate:status` check on Local belongs after T+50 (Local is fenced and
+read-only until then).
 
 ### 1.13 Other Phase 1 items
 
@@ -342,10 +395,17 @@ Against the Local server only; the VPS database is untouched.
 sha256sum -c MANIFEST.txt
 ```
 
-   Restore on Local (`.restore-in-progress` marker), then `docker compose up -d` (no `--profile jobs`):
-   `deploy/install.sh --only restore_db --force-restore --db-dump /data/restore-test/airlink_golden.sql.gz`
-   (to rehearse the NAS list too: `--only place_radius_clients,restore_db --radius-clients /data/restore-test/clients-golden.conf`;
-   needs the repo's `deploy/` directory and the compose `.env` on Local, so check `ls /data/golden_billing/deploy/install.sh` first). Check row counts of `pppoe_customers`, `radcheck`, `radreply`, `radacct`, `payments`,
+   Restore on Local (`.restore-in-progress` marker), then `docker compose up -d` (no `--profile jobs`). Run the real
+   T+20 command here, so the rehearsal proves it on this server's layout (`docker-compose.yml` + override as ship-images
+   leaves them; install.sh accepts those when `docker-compose.local.yml` is absent):
+
+```bash
+ls /data/golden_billing/deploy/install.sh /data/golden_billing/docker-compose.yml   # the repo's deploy/ dir and the compose file
+cd /data/golden_billing && sudo deploy/install.sh --only restore_db --force-restore --db-dump /data/restore-test/airlink_golden.sql.gz
+test ! -e /data/golden_billing/.restore-in-progress && echo "restore clean"
+```
+
+   (to rehearse the NAS list too: `--only place_radius_clients,restore_db --radius-clients /data/restore-test/clients-golden.conf`). Check row counts of `pppoe_customers`, `radcheck`, `radreply`, `radacct`, `payments`,
    `nas_devices`, `devices`, `olt_resellers` and `MAX(radacctid)` are equal on both sides.
 2. Wipe the copy on Local afterwards (drop `airlink_golden`, delete the test export). Check the Local DB is empty again.
 3. OLT access lists, **read-only**: from the Local NMS tunnel (not started yet in rehearsal) or from the Mera/VPS
@@ -360,7 +420,13 @@ find /data/backups/golden -name 'orphaned-*' -size +12M
 scp /data/backups/golden/orphaned-<YYYYmmdd-HHMM>.sql <vps-admin>@169.58.174.21:/root/orphans/   # review by hand
 ```
 
-   Know this before drill (c).
+   Know this before drill (c). Such a file makes `resync-local.sh` fail at its orphan step, and the guard relaunches it
+   every minute (an automatic backoff is deferred). Once every large orphan is copied and reviewed, skip that step on Local:
+
+```bash
+. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env
+ha_role_set resyncing      # the orphans are saved: the guard's next relaunch only re-seeds (resync-local.sh, step 2)
+```
 
 ---
 
@@ -378,12 +444,13 @@ in your shell on each server first.
 | T+20 | Restore on Local; NAS list into Local RADIUS | Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-golden.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-golden.conf` (`172.16.17.1`, `virtual_server = golden`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
 | T+35 | Start Local without jobs | `docker compose up -d app web freeradius` by hand (no `--profile jobs`; the role guard is still off, so it does not start services) | row counts equal to the VPS; staff UI works via the tunnel URL |
 | T+40 | **Go / no-go** | record the decision in the change log. After GO only, make Local writable: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_sql "SET GLOBAL read_only=OFF"` | decision recorded; `ha_sql "SELECT @@read_only"` = 0 on Local before T+42 (before the GO Local has taken no writes) |
+| T+41 | Replay credentials match Local (no secret printed) | VPS: `docker exec airlink-prod-freeradius sed -n 's/^[[:space:]]*login[[:space:]]*=[[:space:]]*//p' /etc/freeradius/mods-enabled/sql_golden_primary` (the user, not secret) and `docker exec airlink-prod-freeradius sed -n 's/^[[:space:]]*password[[:space:]]*=[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' /etc/freeradius/mods-enabled/sql_golden_primary \| tr -d '\n' \| sha256sum`; Local: `sed -n 's/^DB_PASSWORD=//p' /data/golden_billing/.env \| tr -d '"\n' \| sha256sum` | login is `"airlink"` and the two hashes are equal (if the module takes the password from an environment variable, hash that variable the same way); else fix `sql_golden_primary` before T+42 |
 | T+42 | Replay buffered accounting into Local DB | On the VPS: `ha_radmin "set module status sql_golden_primary alive"` (the replay module's target is the reverse-tunnel forward `172.30.0.1:3307`, which is the Local DB) | buffer empty; Local open sessions equal the router's |
 | T+45 | MikroTik RADIUS: Local #1, VPS #2 (1.5 s); DNS `golden-disabled...` to 172.16.17.17; walled garden for both | network admin (or approved REST calls); router export before and after | `/radius monitor` shows Local answering; test login on Local; interim update in Local `radacct`; disconnect from staff UI drops the session; expired page loads |
-| T+50 | OLT VPN keys into Local `.env`; then role primary; start jobs | edit `/data/golden_billing/.env` (`NMS_VPN_CONFIG`, `OPENVPN_USER`, `OPENVPN_PASS`, `OPENVPN_KEY_PASS`); then `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_role_set primary`; `/opt/golden-ha/deploy/ha/role-guard.sh`; jobs: `docker compose --profile jobs up -d` (or `deploy/ship-images.sh --enable-jobs`) | `docker exec airlink-nms-golden ip link show tun0` up; every live OLT pings; scheduler ticks; CPE run OK; `cat $HA_DIR/role` = primary; `SELECT @@read_only` = 0 |
+| T+50 | OLT VPN keys into Local `.env`; then role primary; start jobs | edit `/data/golden_billing/.env` (`NMS_VPN_CONFIG`, `OPENVPN_USER`, `OPENVPN_PASS`, `OPENVPN_KEY_PASS`); then `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_role_set primary`; `/opt/golden-ha/deploy/ha/role-guard.sh`; jobs: `docker compose --profile jobs up -d` (or `deploy/ship-images.sh --enable-jobs`) | `docker exec airlink-nms-golden ip link show tun0` up; every live OLT pings; scheduler ticks; CPE run OK; `cat $HA_DIR/role` = primary; `SELECT @@read_only` = 0; `docker exec airlink-backend-golden php artisan migrate:status \| grep 2026_12_22_000001` shows "Ran" (moved here from 1.12: Local was read-only until now) |
 | T+55 | Staff switch to `http://172.16.17.17`; VPS domain to standby page | VPS: `docker compose -f docker-compose.golden.yml stop web app` (from `/home/airlink_golden`; the nginx snippet then serves the standby page) | staff UI works from the LAN; `curl -s https://golden.nepalairlink.com | grep -i standby` |
 | T+60 | VPS DB becomes the replica | VPS: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_role_set fenced` (repl-seed refuses a primary marker), then `/opt/golden-ha/deploy/ha/repl-seed.sh --from-peer` (it sets the VPS marker to `secondary` itself once the replica is current); Golden UI/web already stopped at T+55 | `SHOW SLAVE STATUS`: both threads Yes, lag 0; VPS `@@read_only` = 1; `cat /var/lib/golden-ha/role` = secondary |
-| T+80 | Enable everything; end freeze | On each server: `sudo bash /opt/golden-ha/deploy/ha/install-ha.sh --site local --enable` (VPS: `--site vps --egress-ip <ip> --pubkey-file <file> --enable`). This enables the role guard, agent path, state and replication-monitor timers (and `golden-ha-watch.timer` on the VPS), writes `/etc/cron.d/golden-ha` and comments the old root-crontab ovpn-health line | Settings → High Availability shows Local primary, VPS standby; `systemctl list-timers 'golden-*'`; `systemctl is-enabled golden-ha-agent.path golden-role-guard.timer` = enabled; `$HA_DIR/ha-history.log` has no errors; the 1.9 cron checks |
+| T+80 | Enable everything; end freeze | On each server: `sudo bash /opt/golden-ha/deploy/ha/install-ha.sh --site local --enable` (VPS: `--site vps --egress-ip <ip> --pubkey-file <file> --enable`). This enables the role guard, agent path, state and replication-monitor timers (and `golden-ha-watch.timer` on the VPS), writes `/etc/cron.d/golden-ha`, comments the old root-crontab ovpn-health line and sets `HA_GUARD_JOBS=1` in ha.env (the guard now owns `golden-jobs`) | Settings → High Availability shows Local primary, VPS standby; `systemctl list-timers 'golden-*'`; `systemctl is-enabled golden-ha-agent.path golden-role-guard.timer` = enabled; `$HA_DIR/ha-history.log` has no errors; the 1.9 cron checks |
 
 Notes for the table:
 
