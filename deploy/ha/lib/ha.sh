@@ -148,9 +148,10 @@ ha_slave_status() {
 # Same, but nothing is binlogged (golden_ha state must never carry GTIDs of its own).
 ha_sql_nolog() { ha_sql "SET SESSION sql_log_bin=0; $1"; }
 
-# ha_peer_endpoint: set PEER_HOST/PEER_PORT. Per-site defaults; PEER_DB_HOST / PEER_DB_PORT override (tests).
+# ha_peer_endpoint: set PEER_HOST/PEER_PORT. Per-site defaults (Local: HA_LINK_BIND, the 3308 forward's
+# address, default 172.21.0.1); PEER_DB_HOST / PEER_DB_PORT override (tests).
 ha_peer_endpoint() {
-  PEER_HOST=172.21.0.1; PEER_PORT=3308
+  PEER_HOST="${HA_LINK_BIND:-172.21.0.1}"; PEER_PORT=3308
   [ "$HA_SITE" = vps ] && { PEER_HOST=172.30.0.1; PEER_PORT=3307; }
   PEER_HOST="${PEER_DB_HOST:-$PEER_HOST}"; PEER_PORT="${PEER_DB_PORT:-$PEER_PORT}"
 }
@@ -178,7 +179,7 @@ ha_peer_sql_nolog() { ha_peer_sql "SET SESSION sql_log_bin=0; $1"; }
 ha_sql_quote() { local s="${1//\\/\\\\}"; printf '%s' "${s//\'/\\\'}"; }
 
 # ha_change_master <password>: CHANGE MASTER TO this site's peer endpoint (ha_peer_endpoint: from the VPS
-# 172.30.0.1:3307 = Local, from Local 172.21.0.1:3308 = VPS) as repl_golden, GTID slave_pos, TLS.
+# 172.30.0.1:3307 = Local, from Local HA_LINK_BIND:3308 = VPS) as repl_golden, GTID slave_pos, TLS.
 # The password is embedded quoted: send the statement on stdin (ha_sql), never on argv.
 ha_change_master() {
   ha_peer_endpoint

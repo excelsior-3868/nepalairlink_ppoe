@@ -6,6 +6,9 @@ StartLimitIntervalSec=0
 
 [Service]
 User=golden
+# Local host address on the Local DB's compose network (the 3308 forward listens there). install-ha.sh
+# --site local overrides it in golden-link.service.d/link-bind.conf from HA_LINK_BIND (ha.env).
+Environment=HA_LINK_BIND=172.21.0.1
 Restart=always
 RestartSec=10
 ExecStart=/usr/bin/ssh -N \
@@ -17,7 +20,7 @@ ExecStart=/usr/bin/ssh -N \
   -o ExitOnForwardFailure=yes \
   -R 172.30.0.1:3307:172.21.0.2:3306 \
   -R 127.0.0.1:2223:127.0.0.1:22 \
-  -L 172.21.0.1:3308:172.30.0.2:3306 \
+  -L ${HA_LINK_BIND}:3308:172.30.0.2:3306 \
   golden-link@169.58.174.21
 
 [Install]

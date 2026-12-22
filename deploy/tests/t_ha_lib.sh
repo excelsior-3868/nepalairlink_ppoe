@@ -219,6 +219,15 @@ test_ha_peer_sql_honours_endpoint_override() {
   PEER_DB_HOST= PEER_DB_PORT= ha_peer_sql "select 5"
   assert_contains "$(tail -1 "$TMP/calls.log")" "-h 172.21.0.1 -P 3308"
 }
+test_ha_peer_endpoint_local_honours_link_bind() {
+  _ha_env
+  HA_SITE=local HA_LINK_BIND=172.21.128.0 PEER_DB_HOST= PEER_DB_PORT= ha_peer_endpoint
+  assert_eq "$PEER_HOST:$PEER_PORT" "172.21.128.0:3308"
+  HA_SITE=local HA_LINK_BIND= PEER_DB_HOST= PEER_DB_PORT= ha_peer_endpoint
+  assert_eq "$PEER_HOST:$PEER_PORT" "172.21.0.1:3308"
+  HA_SITE=vps HA_LINK_BIND=172.21.128.0 PEER_DB_HOST= PEER_DB_PORT= ha_peer_endpoint
+  assert_eq "$PEER_HOST:$PEER_PORT" "172.30.0.1:3307"
+}
 test_ha_peer_sql_has_wall_clock_timeout() {
   _ha_env; use_stubs
   timeout() { echo "$1" > "$TMP/timeout.arg"; shift; "$@"; }

@@ -60,7 +60,7 @@ run() {
   "$@"
 }
 
-SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0; ENABLE=0; NO_LINK=0; COMPOSE_DIR_ARG=""
+SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0; ENABLE=0; NO_LINK=0; COMPOSE_DIR_ARG=""; LINK_BIND_ARG=""
 # HA_INSTALL_ROOT stages the whole install under another directory (tests, rehearsals): every file path
 # below gets that prefix, and commands with system-wide effect (systemctl, ufw, useradd, chown, chgrp,
 # sshd) are skipped. Empty (default) = the real system. The tests always set it to a $TMP directory.
@@ -80,7 +80,7 @@ RENDER=""
 
 ha_usage() {
   echo "Usage: install-ha.sh --site local|vps [--dry-run] [--enable] [--no-link | --egress-ip IP --pubkey-file FILE] [--compose-dir DIR]" \
-       "[--key-file FILE] [--known-hosts-file FILE] [--print-authorized-keys] [--render WHAT]" >&2
+       "[--key-file FILE] [--known-hosts-file FILE] [--link-bind IP] [--print-authorized-keys] [--render WHAT]" >&2
 }
 
 ha_parse_args() {
@@ -90,11 +90,11 @@ ha_parse_args() {
       --enable) ENABLE=1 ;;
       --no-link) NO_LINK=1 ;;
       --print-authorized-keys) PRINT_AK=1 ;;
-      --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file|--render|--compose-dir)
+      --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file|--render|--compose-dir|--link-bind)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in
           --site) SITE="$2" ;; --egress-ip) EGRESS_IP="$2" ;; --pubkey-file) PUBKEY_FILE="$2" ;;
-          --render) RENDER="$2" ;; --compose-dir) COMPOSE_DIR_ARG="$2" ;;
+          --render) RENDER="$2" ;; --compose-dir) COMPOSE_DIR_ARG="$2" ;; --link-bind) LINK_BIND_ARG="$2" ;;
           --key-file) KEY_FILE="$2" ;; --known-hosts-file) KNOWN_HOSTS_FILE="$2" ;;
         esac
         shift ;;
@@ -150,7 +150,16 @@ install_link_local() {
   else
     log "note: place the pinned VPS host key at $CONF_DIR/known_hosts"
   fi
-  run ufw allow from 172.21.0.0/16 to 172.21.0.1 port 3308 proto tcp
+  # The 3308 forward's address: --link-bind, else HA_LINK_BIND kept in ha.env, else 172.21.0.1.
+  local bind="$LINK_BIND_ARG"
+  if [ -z "$bind" ] && [ -r "$HA_ENV_FILE" ]; then bind="$(sed -n 's/^HA_LINK_BIND=//p' "$HA_ENV_FILE" | tail -n1)"; fi
+  bind="${bind:-172.21.0.1}"
+  [ -z "$LINK_BIND_ARG" ] || set_env_var "$HA_ENV_FILE" HA_LINK_BIND "$bind"
+  [ "$DRY_RUN" = 1 ] || [ ! -e "$HA_ENV_FILE" ] || chmod 600 "$HA_ENV_FILE"
+  run install -d -m 755 "$UNIT_DIR/golden-link.service.d"
+  if [ "$DRY_RUN" = 1 ]; then echo "+ Environment=HA_LINK_BIND=$bind -> $UNIT_DIR/golden-link.service.d/link-bind.conf"; fi
+  printf '[Service]\nEnvironment=HA_LINK_BIND=%s\n' "$bind" | write_file "$UNIT_DIR/golden-link.service.d/link-bind.conf" 644
+  run ufw allow from 172.21.0.0/16 to "$bind" port 3308 proto tcp
   run systemctl daemon-reload
   ha_enable golden-link
 }
@@ -442,6 +451,15 @@ ha_main() {
     *) die "--render: cron|agent-path|ha-env|logrotate" ;;
   esac
   [ "$NO_LINK" != 1 ] || [ "$SITE" = vps ] || die "--no-link is for --site vps only"
+  if [ -n "$LINK_BIND_ARG" ]; then
+    [ "$SITE" = local ] || die "--link-bind is for --site local only"
+    python3 -I -c 'import sys,ipaddress,re
+v=sys.argv[1]
+if not re.fullmatch(r"[0-9.]+",v): sys.exit(1)
+a=ipaddress.IPv4Address(v)
+if a.is_unspecified or a.is_loopback: sys.exit(1)' "$LINK_BIND_ARG" 2>/dev/null \
+      || die "--link-bind must be a host IPv4 address (not 0.0.0.0 or loopback): '$LINK_BIND_ARG'"
+  fi
   if [ -n "$COMPOSE_DIR_ARG" ]; then
     case "$COMPOSE_DIR_ARG" in /*) ;; *) die "--compose-dir must be an absolute path: '$COMPOSE_DIR_ARG'" ;; esac
     [ -d "$COMPOSE_DIR_ARG" ] || die "--compose-dir $COMPOSE_DIR_ARG is not a directory: nothing changed"

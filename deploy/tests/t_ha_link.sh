@@ -5,7 +5,8 @@ test_link_unit_has_exact_forwards() {
   u="$HA_SRC_DIR/systemd/golden-link.service"
   grep -qF -- '-R 172.30.0.1:3307:172.21.0.2:3306' "$u"
   grep -qF -- '-R 127.0.0.1:2223:127.0.0.1:22' "$u"
-  grep -qF -- '-L 172.21.0.1:3308:172.30.0.2:3306' "$u"
+  grep -qF -- '-L ${HA_LINK_BIND}:3308:172.30.0.2:3306' "$u"
+  grep -qF 'Environment=HA_LINK_BIND=172.21.0.1' "$u"
   grep -qF 'golden-link@169.58.174.21' "$u"
   grep -qF 'User=golden' "$u"
   grep -qF 'StrictHostKeyChecking=yes' "$u"
@@ -105,4 +106,35 @@ test_sshd_snippet_hardening_and_unit_ordering() {
   for d in 'PermitTTY no' 'X11Forwarding no' 'AllowAgentForwarding no' 'AuthenticationMethods publickey' 'KbdInteractiveAuthentication no'; do grep -qF "$d" "$s"; done
   grep -qF 'After=network-online.target docker.service' "$HA_SRC_DIR/systemd/golden-link.service"
   grep -qF 'Wants=network-online.target' "$HA_SRC_DIR/systemd/golden-link.service"
+}
+test_install_link_local_link_bind() {
+  out="$(bash "$INSTALL_HA" --site local --dry-run --link-bind 172.21.128.0 2>&1)"
+  assert_contains "$out" "to 172.21.128.0 port 3308"
+  assert_contains "$out" "/etc/systemd/system/golden-link.service.d/link-bind.conf"
+  assert_contains "$out" "Environment=HA_LINK_BIND=172.21.128.0"
+  assert_contains "$out" "set HA_LINK_BIND=172.21.128.0"
+  assert_not_contains "$out" "to 172.21.0.1 port"
+}
+test_install_link_local_link_bind_default() {
+  out="$(bash "$INSTALL_HA" --site local --dry-run 2>&1)"
+  assert_contains "$out" "to 172.21.0.1 port 3308"
+  assert_contains "$out" "Environment=HA_LINK_BIND=172.21.0.1"
+}
+test_install_link_bind_rejected() {
+  assert_fails bash "$INSTALL_HA" --site vps --dry-run --link-bind 172.21.128.0
+  for ip in 'abc' '172.21.128.0/16' '1.2.3.4 -R x' '0.0.0.0' '::1'; do
+    assert_fails bash "$INSTALL_HA" --site local --dry-run --link-bind "$ip"
+  done
+}
+test_install_link_local_staged_writes_dropin_and_env() {
+  local r="$TMP/root-lb"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site local --link-bind 172.21.128.0 >"$TMP/o" 2>&1 || { cat "$TMP/o"; return 1; }
+  d="$r/etc/systemd/system/golden-link.service.d/link-bind.conf"
+  assert_file "$d"
+  assert_contains "$(cat "$d")" "Environment=HA_LINK_BIND=172.21.128.0"
+  assert_eq "$(grep '^HA_LINK_BIND=' "$r/etc/golden-ha/ha.env")" "HA_LINK_BIND=172.21.128.0"
+  # a re-run without --link-bind keeps the value in ha.env
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site local >"$TMP/o" 2>&1 || { cat "$TMP/o"; return 1; }
+  assert_contains "$(cat "$d")" "Environment=HA_LINK_BIND=172.21.128.0"
+  assert_eq "$(grep -c '^HA_LINK_BIND=' "$r/etc/golden-ha/ha.env")" 1
 }
