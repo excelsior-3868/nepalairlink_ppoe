@@ -434,7 +434,15 @@ Check: the ship prints `pre-migration: HA_DEPLOY_UP=off` and `Deployed <tag>`; o
 app answers, `docker ps` shows no queue or scheduler. Note the shipped compose file sets `restart: "no"` on app, nms and
 web (the guard owns them after the cut-over): after a Local reboot in this mode start them with `docker compose up -d`.
 
-Leaving the mode is part of T+20 (below).
+Leaving the mode is part of T+20 (below). From then on ships go through `deploy-up.sh`, which `ship-images.sh` runs
+as `sudo -n` for LOCAL_USER `golden`; before T+20 add this one sudoers rule on Local (that script only):
+
+```bash
+echo 'golden ALL=(root) NOPASSWD: /opt/golden-ha/deploy/ha/deploy-up.sh' | sudo tee /etc/sudoers.d/golden-ha-deploy
+sudo chmod 440 /etc/sudoers.d/golden-ha-deploy && sudo visudo -c
+```
+
+After the migration ship with `deploy/ship-images.sh --enable-jobs` (queue and scheduler restart on the new image).
 
 ## Phase 2: rehearsal (1-2 nights before)
 
