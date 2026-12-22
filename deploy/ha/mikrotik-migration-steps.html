@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MikroTik migration steps</title>
+<meta name="claude:search" content="A step-by-step router change sheet for moving a billing system's RADIUS service from a cloud server to an on-premises server. It shows a diagram of the router with the new server first and the old one as fallback, then the RouterOS commands to run, the checks afterwards and how to roll back. Dark blue technical runbook with copyable command blocks.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0a2540;--band:#0d2d4d;--ink:#f3f8fc;--mute:#b5c9db;--sky:#8fd3ff;--pink:#ff5c8a;--line:#24486b;--code:#06182b}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.band:nth-of-type(even){background:var(--band)}
+.wrap{max-width:1180px;margin:0 auto}
+h1{font-weight:300;font-size:clamp(34px,5vw,52px);line-height:1.05;margin:0 0 14px}
+h2{font-weight:600;font-size:clamp(24px,3vw,32px);line-height:1.1;margin:0 0 6px}
+h3{font-size:18px;margin:26px 0 6px}
+p{max-width:70ch;margin:8px 0}
+.lead{font-size:18px;color:var(--mute)}
+.who{display:inline-block;border:1px solid var(--pink);color:var(--pink);border-radius:999px;padding:4px 12px;font-size:14px;margin-bottom:18px}
+nav.scroll{display:flex;gap:8px;padding:12px max(5vw,16px);background:var(--code);border-bottom:1px solid var(--line)}
+nav a{color:var(--sky);text-decoration:none;font-size:14px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;white-space:nowrap}
+nav a:hover,nav a:focus-visible{border-color:var(--sky);outline:none}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(20px,4vw,48px);align-items:center}
+@media(max-width:860px){.hero{grid-template-columns:minmax(0,1fr)}}
+svg{width:100%;height:auto;display:block}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr);gap:16px;padding:22px 0;border-top:1px solid var(--line)}
+.num{width:44px;height:44px;border-radius:50%;background:var(--sky);color:var(--bg);font-weight:700;display:grid;place-items:center;font-size:18px}
+.step.opt .num{background:transparent;border:2px solid var(--sky);color:var(--sky)}
+pre{position:relative;background:var(--code);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:12px 0;font:14px/1.6 ui-monospace,Menlo,Consolas,monospace;color:#e6f2fb;overflow-x:auto;white-space:pre}
+.copy{position:absolute;top:8px;right:8px;background:var(--band);color:var(--sky);border:1px solid var(--line);border-radius:8px;font:13px "Hanken Grotesk",sans-serif;padding:6px 12px;min-height:34px;cursor:pointer}
+.copy:focus-visible{outline:2px solid var(--sky)}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em;background:var(--code);border:1px solid var(--line);border-radius:5px;padding:1px 5px;overflow-wrap:anywhere}
+ul{padding-left:20px;margin:8px 0}li{margin:4px 0;max-width:72ch}
+.note{border-left:3px solid var(--pink);padding:6px 14px;margin:14px 0;color:var(--ink);background:rgba(255,92,138,.08);border-radius:0 8px 8px 0}
+.checks{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:14px}
+.checks div{border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:var(--code)}
+.checks b{display:block;color:var(--sky);margin-bottom:4px}
+.order{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.order span{padding:6px 12px;border-radius:8px;background:var(--code);border:1px solid var(--line);font-size:14px}
+.order span.now{border-color:var(--pink);color:var(--pink)}
+footer{color:var(--mute);font-size:14px}
+</style>
+</head>
+<body>
+
+<section class="band">
+<div class="wrap hero">
+  <div>
+    <span class="who">For the network admin · Golden Hub router</span>
+    <h1>Point the router's RADIUS at the Local server, keep the VPS as fallback</h1>
+    <p class="lead">On migration day (step T+45 of the runbook) three things change on the Golden MikroTik: the RADIUS order, the DNS entry for the expired-customer page, and the walled-garden allow rules. Connected customers stay online.</p>
+    <div class="order">
+      <span>T+0 Freeze VPS</span><span>T+20 Restore on Local</span><span>T+41 Clock check</span><span class="now">T+45 Router changes</span><span>T+50 OLT VPN + jobs on Local</span>
+    </div>
+  </div>
+  <svg viewBox="0 0 560 360" role="img" aria-label="Router sends RADIUS to the Local server first and to the VPS as fallback">
+    <defs>
+      <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#173f66"/><stop offset="1" stop-color="#0f3050"/></linearGradient>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker>
+      <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ff5c8a"/></marker>
+    </defs>
+    <!-- customers -->
+    <g fill="#8fd3ff" opacity=".85">
+      <circle cx="40" cy="120" r="9"/><circle cx="40" cy="180" r="9"/><circle cx="40" cy="240" r="9"/>
+    </g>
+    <text x="40" y="280" fill="#b5c9db" font-size="13" text-anchor="middle">PPPoE customers</text>
+    <path d="M52 120L150 170M52 180L150 180M52 240L150 190" stroke="#24486b" stroke-width="2"/>
+    <!-- router -->
+    <rect x="150" y="146" width="130" height="70" rx="10" fill="url(#g)" stroke="#8fd3ff" stroke-width="1.5"/>
+    <rect x="150" y="204" width="130" height="12" rx="4" fill="#06182b" opacity=".6"/>
+    <g fill="#8fd3ff"><circle cx="166" cy="210" r="2.5"/><circle cx="176" cy="210" r="2.5"/><circle cx="186" cy="210" r="2.5"/><circle cx="196" cy="210" r="2.5"/></g>
+    <text x="215" y="176" fill="#f3f8fc" font-size="16" font-weight="600" text-anchor="middle">MikroTik</text>
+    <text x="215" y="195" fill="#b5c9db" font-size="12" text-anchor="middle">LAN 172.16.17.1</text>
+    <!-- local -->
+    <rect x="390" y="44" width="150" height="104" rx="10" fill="#0f3050" stroke="#ff5c8a" stroke-width="2"/>
+    <rect x="404" y="58" width="122" height="14" rx="3" fill="#173f66"/><rect x="404" y="78" width="122" height="14" rx="3" fill="#173f66"/>
+    <text x="465" y="116" fill="#f3f8fc" font-size="15" font-weight="600" text-anchor="middle">Local server</text>
+    <text x="465" y="135" fill="#b5c9db" font-size="12" text-anchor="middle">172.16.17.17</text>
+    <path d="M282 160C330 140 350 110 386 100" fill="none" stroke="#ff5c8a" stroke-width="3" marker-end="url(#b)"/>
+    <text x="316" y="112" fill="#ff5c8a" font-size="13" font-weight="700">#1 RADIUS</text>
+    <!-- vps -->
+    <rect x="390" y="222" width="150" height="104" rx="10" fill="#0f3050" stroke="#8fd3ff" stroke-width="1.5" stroke-dasharray="6 5"/>
+    <path d="M412 262a18 14 0 0 1 30-8a20 16 0 0 1 36 2a14 12 0 0 1 6 22h-66a12 12 0 0 1-6-16z" fill="#173f66"/>
+    <text x="465" y="300" fill="#f3f8fc" font-size="15" font-weight="600" text-anchor="middle">VPS</text>
+    <text x="465" y="318" fill="#b5c9db" font-size="12" text-anchor="middle">169.58.174.21</text>
+    <path d="M282 200C330 220 350 255 386 270" fill="none" stroke="#8fd3ff" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+    <text x="300" y="262" fill="#8fd3ff" font-size="13">#2 if no answer in 1.5 s</text>
+  </svg>
+</div>
+</section>
+
+<nav class="scroll" aria-label="Sections">
+  <a href="#radius">1 RADIUS order</a><a href="#coa">2 Disconnect (CoA)</a><a href="#portal">3 Expired page</a><a href="#olt">4 OLT VPN</a><a href="#ha">Optional: HA</a><a href="#check">Checks</a><a href="#rollback">Rollback</a>
+</nav>
+
+<section class="band">
+<div class="wrap">
+  <h2>Required on migration day</h2>
+  <p>Take a full router export before starting and another after finishing.</p>
+  <pre><button class="copy" type="button">Copy</button>/export file=golden-pre-cutover</pre>
+
+  <div class="step" id="radius">
+    <div class="num">1</div>
+    <div>
+      <h3>RADIUS: Local first, VPS second</h3>
+      <p>Add the Local server as a RADIUS server, move it to the top, and give the VPS entry the same 1.5 s timeout so the router falls back quickly.</p>
+      <pre><button class="copy" type="button">Copy</button>/radius add address=172.16.17.17 secret=NEW_LOCAL_SECRET service=ppp \
+    src-address=172.16.17.1 timeout=1500ms comment="golden-local"
+/radius move [find comment="golden-local"] 0
+/radius set [find address=169.58.174.21] timeout=1500ms</pre>
+      <ul>
+        <li><b>Secret:</b> a new one. It must match the client entry for <code>172.16.17.1</code> placed in Local's <code>clients-golden.conf</code> at T+20.</li>
+        <li><b>src-address:</b> the router's LAN address facing Local. The runbook assumes <code>172.16.17.1</code>; confirm the real one.</li>
+        <li><b>Effect:</b> new logins and accounting go to Local; the VPS answers only if Local doesn't. Connected customers are not dropped.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="step" id="coa">
+    <div class="num">2</div>
+    <div>
+      <h3>Disconnect from the staff UI (CoA)</h3>
+      <p>Incoming RADIUS must stay accepted on port 3799. It accepts requests from configured RADIUS servers, so step 1 covers Local. Only check it:</p>
+      <pre><button class="copy" type="button">Copy</button>/radius incoming print</pre>
+      <p>Expect <code>accept: yes</code> and <code>port: 3799</code>.</p>
+    </div>
+  </div>
+
+  <div class="step" id="portal">
+    <div class="num">3</div>
+    <div>
+      <h3>Expired-customer page (walled garden)</h3>
+      <p>The "account disabled" page moves from the VPS to Local.</p>
+      <ul>
+        <li><b>DNS:</b> point the router's static entry for <code>golden-disabled.nepalairlink.com</code> to <code>172.16.17.17</code>.</li>
+        <li><b>Walled-garden rules:</b> wherever they allow <code>169.58.174.21:80</code> (web-proxy access, the forward and NAT rules for <code>10.100.0.0/19</code>), also allow <code>172.16.17.17:80</code>. Keep the VPS too, so the page still works if the router falls back.</li>
+      </ul>
+      <pre><button class="copy" type="button">Copy</button>/ip dns static set [find name="golden-disabled.nepalairlink.com"] address=172.16.17.17
+# then review the walled-garden rules that name 169.58.174.21 and add 172.16.17.17 beside them:
+/ip proxy access print where dst-host~"golden-disabled"
+/ip firewall filter print where dst-address=169.58.174.21
+/ip firewall nat print where to-addresses=169.58.174.21</pre>
+    </div>
+  </div>
+
+  <div class="step" id="olt">
+    <div class="num">4</div>
+    <div>
+      <h3>OLT VPN: nothing to change</h3>
+      <p>Local uses the same <code>olt.ovpn</code> login to <code>182.93.80.178:1194</code>. Freeze VPS stops the VPS's tunnel first, so the session simply moves to Local at T+50. Only one session per certificate can be up at a time.</p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section class="band" id="ha">
+<div class="wrap">
+  <h2>Optional: automatic failover</h2>
+  <p>The migration works without these. They let the HA tooling switch customers to the VPS by itself if Local goes down. They can be done any day before the migration.</p>
+  <div class="step opt"><div class="num">A</div><div><h3>API user for the HA scripts</h3><p>A RouterOS group <code>golden-ha</code> with its own user. Send the user name and password to the Golden admin privately, never in chat or email.</p></div></div>
+  <div class="step opt"><div class="num">B</div><div><h3>HTTPS API limited to the two servers</h3><pre><button class="copy" type="button">Copy</button>/ip service set www-ssl disabled=no address=172.16.17.17/32,169.58.174.21/32</pre><p>Also send the certificate's public-key pin (<code>sha256//…</code>).</p></div></div>
+  <div class="step opt"><div class="num">C</div><div><h3>Netwatch referee for Local</h3><pre><button class="copy" type="button">Copy</button>/tool netwatch add name=golden-local host=172.16.17.17 port=80 type=tcp-conn</pre><p>The HA tooling takes over only when this probe also sees Local down.</p></div></div>
+</div>
+</section>
+
+<section class="band" id="check">
+<div class="wrap">
+  <h2>Checks after the change</h2>
+  <div class="checks">
+    <div><b>Local answers</b><code>/radius monitor 0</code> shows requests and accepts on Local.</div>
+    <div><b>Test login</b>A test PPPoE account connects; a new row appears in Local's accounting.</div>
+    <div><b>Disconnect</b>Disconnecting the test session from Local's staff UI drops it.</div>
+    <div><b>Expired page</b>An expired test account sees the "account disabled" page.</div>
+  </div>
+  <p>Then take the second export: <code>/export file=golden-post-cutover</code>.</p>
+</div>
+</section>
+
+<section class="band" id="rollback">
+<div class="wrap">
+  <h2>Rollback</h2>
+  <p>Put the VPS back first and the DNS entry back to the VPS. The rest of the rollback (database back to the VPS) is in the runbook, T+40 to T+60.</p>
+  <pre><button class="copy" type="button">Copy</button>/radius move [find address=169.58.174.21] 0
+/ip dns static set [find name="golden-disabled.nepalairlink.com"] address=169.58.174.21</pre>
+  <p class="note">Router changes are made by the network admin only. The Golden team runs no command on the router.</p>
+  <footer>Source: Golden HA runbook, sections 1.1 and T+45. Secrets are placeholders: NEW_LOCAL_SECRET is chosen on the day.</footer>
+</div>
+</section>
+
+<script>
+{
+  for (const b of document.querySelectorAll('.copy')) {
+    b.addEventListener('click', async () => {
+      const t = b.parentElement.textContent.replace(/^Copy/, '').trim();
+      try { await navigator.clipboard.writeText(t); b.textContent = 'Copied'; }
+      catch { b.textContent = 'Select and copy'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  }
+}
+</script>
+</body>
+</html>
