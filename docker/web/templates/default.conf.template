@@ -1,3 +1,17 @@
+# Frozen VPS (migration freeze): while /ha/frozen exists the staff API answers 503 JSON, except the
+# paths below, which the app shell needs to log in, render and reach Settings -> High Availability
+# (backend/routes/api.php: ha prefix l.239, login l.35-37, recaptcha l.34, branding l.38, me l.47,
+# logout l.48). Maintenance still wins (server-level 503 page). Evaluated per request on $uri.
+map $uri $ha_frozen_exempt {
+    default 0;
+    ~^/api/ha/ 1;
+    ~^/api/login(/2fa/(setup|verify))?$ 1;
+    ~^/api/auth/recaptcha-config$ 1;
+    ~^/api/settings/branding$ 1;
+    ~^/api/me$ 1;
+    ~^/api/logout$ 1;
+}
+
 server {
     listen 80;
     server_name _;
@@ -15,6 +29,11 @@ server {
         rewrite ^ /maintenance.html break;
     }
 
+    # Frozen switch: $ha_frozen_block is 1 for non-exempt requests while /ha/frozen exists.
+    set $ha_frozen_block 0;
+    if (-f /ha/frozen) { set $ha_frozen_block 1; }
+    if ($ha_frozen_exempt) { set $ha_frozen_block 0; }
+
     # Security headers (no location below sets add_header, so these apply everywhere).
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
@@ -27,6 +46,9 @@ server {
 
     # NMS API → Go service (the `nms` service).
     location /api/nms {
+        default_type application/json;
+        # return with a body is not intercepted by error_page 503 (the maintenance page).
+        if ($ha_frozen_block) { return 503 '{"message":"VPS frozen for migration"}'; }
         proxy_pass http://nms:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -37,6 +59,9 @@ server {
 
     # API → Laravel php-fpm (the `app` service). Laravel reads REQUEST_URI to route.
     location /api {
+        default_type application/json;
+        # return with a body is not intercepted by error_page 503 (the maintenance page).
+        if ($ha_frozen_block) { return 503 '{"message":"VPS frozen for migration"}'; }
         include fastcgi_params;
         fastcgi_pass app:9000;
         fastcgi_param SCRIPT_FILENAME /var/www/html/public/index.php;

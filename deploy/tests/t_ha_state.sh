@@ -371,6 +371,7 @@ test_standby_nginx_snippet_matches_brief() {
   grep -q 'location @standby' "$f"
   grep -q 'Cache-Control "no-store"' "$f"
   grep -q 'default_type text/html;' "$f"
+  grep -q 'default_type application/json;' "$f"
   grep -q 'golden-standby' "$f"
   grep -q '\^/api/' "$f"
 }
@@ -408,6 +409,7 @@ EOT
   assert_eq "$(_get "$p2" /)" 503;            assert_eq "$(cat "$S/body")" MAINTENANCE
   assert_eq "$(_get "$p2" /api/x)" 500;       assert_eq "$(cat "$S/body")" '{"error":1}'
   assert_contains "$(curl -sI "http://127.0.0.1:$p1/")" "no-store"
+  assert_contains "$(curl -sI "http://127.0.0.1:$p1/api/x")" "application/json"
 }
 test_ha_state_units() {
   u="$REPO_ROOT/deploy/ha/systemd"

@@ -4,7 +4,7 @@
 #     --image golden-ha-itest/web:<tag> --image php:8.3-fpm-alpine --image curlimages/curl
 # IT_WEB_IMAGE (default golden-ha-itest/web:current) is the web image under test.
 # Containers ha-itest-<run-id>-*; own network, no published ports; removed by trap.
-# A real php-fpm answers as the `app` upstream (and, only so nginx can resolve it, as `nms`) and echoes the portal $_SERVER values.
+# A tiny nginx answers as the `nms` http upstream (echoes REQUEST_URI). A real php-fpm answers as the `app` upstream and echoes the portal $_SERVER values.
 set -euo pipefail
 ITEST_DIR="${ITEST_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 RUN_ID="${RUN_ID:-manual$$}"
@@ -15,12 +15,14 @@ NET="ha-itest-$RUN_ID"
 PHP="ha-itest-$RUN_ID-app"
 WEB="ha-itest-$RUN_ID-web"
 WEB2="ha-itest-$RUN_ID-web-nosecret"
+SB="ha-itest-$RUN_ID-standby"
+NMS="ha-itest-$RUN_ID-nms"
 W="$ITEST_DIR/web-it"
 SECRET=itest-secret
 PORTAL_HOST=golden-disabled.nepalairlink.com
 
 cleanup() {
-  docker rm -f -v "$PHP" "$WEB" "$WEB2" >/dev/null 2>&1 || true
+  docker rm -f -v "$PHP" "$WEB" "$WEB2" "$SB" "$NMS" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -53,8 +55,16 @@ PHP
 chmod a+r "$W/php/index.php"
 
 docker network create "$NET" >/dev/null
-docker run -d --name "$PHP" --network "$NET" --network-alias app --network-alias nms \
+docker run -d --name "$PHP" --network "$NET" --network-alias app \
   -v "$W/php/index.php:/var/www/html/public/index.php:ro" "$PHP_IMAGE" >/dev/null
+mkdir -p "$W/nms"
+cat > "$W/nms/nginx.conf" <<'EOT'
+events {}
+http { access_log off; server { listen 8080; location / { default_type text/plain; return 200 "REQUEST_URI=$request_uri\n"; } } }
+EOT
+chmod -R a+rX "$W/nms"
+docker run -d --name "$NMS" --network "$NET" --network-alias nms --entrypoint nginx -v "$W/nms:/n:ro" "$WEB_IMAGE" \
+  -c /n/nginx.conf -g 'daemon off;' >/dev/null
 sleep 2
 docker run -d --name "$WEB" --network "$NET" -e PORTAL_SECRET="$SECRET" \
   -v "$W/ha:/ha:ro" "$WEB_IMAGE" >/dev/null
@@ -112,5 +122,64 @@ for p in / /api/me; do
   echo "ok   $p back"
 done
 eq "$(code x "${H[@]}" "http://$WEB/expired")" 200 "portal /expired back"
+
+echo "== frozen switch"
+ctype() { docker run --rm --network "$NET" --entrypoint curl "$CURL_IMAGE" -s -o /dev/null -w '%{content_type}' "$@"; }
+FROZEN_MSG='{"message":"VPS frozen for migration"}'
+# reaches(): the FastCGI echo answered (REQUEST_URI echoed back)
+reaches() { has "$(c x "${@:2}" "http://$WEB$1")" "REQUEST_URI=$1" "reaches upstream: $1"; }
+ALLOWED=(/api/ha/state /api/ha/requests /api/ha/orphans/x /api/login /api/login/2fa/setup /api/login/2fa/verify
+         /api/auth/recaptcha-config /api/settings/branding /api/me /api/logout)
+BLOCKED=(/api/pppoe/customers /api/nms/olts /api/dashboard /api/wallet/load /api/login/x /api/me/x /api/ha /api/hax/state
+         /api/login/2fa /api/loginx)
+for p in "${ALLOWED[@]}" "${BLOCKED[@]}"; do reaches "$p"; done
+touch "$W/ha/frozen"
+for p in "${BLOCKED[@]}"; do
+  eq "$(code x "http://$WEB$p")" 503 "frozen $p -> 503"
+done
+eq "$(c x "http://$WEB/api/pppoe/customers")" "$FROZEN_MSG" "frozen JSON body"
+eq "$(c x -X POST "http://$WEB/api/wallet/load")" "$FROZEN_MSG" "frozen POST body"
+eq "$(c x "http://$WEB/api/nms/olts")" "$FROZEN_MSG" "frozen nms body"
+eq "$(ctype "http://$WEB/api/pppoe/customers")" "application/json" "frozen content-type"
+eq "$(ctype "http://$WEB/api/nms/olts")" "application/json" "frozen nms content-type"
+hasnt "$(c x "http://$WEB/api/pppoe/customers")" maintenance "frozen body is not the maintenance page"
+for p in "${ALLOWED[@]}"; do reaches "$p"; done
+reaches "/api/me?x=1"
+eq "$(code x "http://$WEB/")" 200 "frozen: / served"
+eq "$(code x "http://$WEB/some/spa/route")" 200 "frozen: SPA route served"
+eq "$(code x "http://$WEB/index.html")" 200 "frozen: static asset served"
+eq "$(code x "${H[@]}" "http://$WEB/expired")" 200 "frozen: portal /expired unaffected"
+eq "$(code x "${H[@]}" "http://$WEB/x")" 302 "frozen: portal other unaffected"
+R="$(docker run --rm --network "$NET" --entrypoint curl "$CURL_IMAGE" -s -i "http://$WEB/api/pppoe/customers")"
+has "$R" 'X-Frame-Options: DENY' "frozen 503 keeps security headers"
+echo "-- frozen + maintenance: maintenance wins"
+touch "$W/ha/maintenance"
+eq "$(code x "http://$WEB/api/ha/state")" 503 "both flags: allowed path -> maintenance 503"
+has "$(c x "http://$WEB/api/pppoe/customers")" 'maintenance' "both flags: maintenance page"
+hasnt "$(c x "http://$WEB/api/pppoe/customers")" "VPS frozen" "both flags: not the frozen JSON"
+rm -f "$W/ha/maintenance"
+rm -f "$W/ha/frozen"
+for p in "${ALLOWED[@]}" "${BLOCKED[@]}"; do reaches "$p"; done
+
+echo "== standby snippet: JSON 502 for /api, HTML for pages"
+mkdir -p "$W/sb/www"; echo STANDBY-PAGE > "$W/sb/www/index.html"
+sed "s|/var/www/golden-standby|/sb/www|" "$ITEST_DIR/deploy/ha/vps/nginx-golden-standby.conf" > "$W/sb/snip.conf"
+cat > "$W/sb/nginx.conf" <<'EOT'
+events {}
+http {
+  access_log off;
+  server { listen 80; location / { proxy_pass http://127.0.0.1:9; } include /sb/snip.conf; }
+}
+EOT
+chmod -R a+rX "$W/sb"
+docker run -d --name "$SB" --network "$NET" --entrypoint nginx -v "$W/sb:/sb:ro" "$WEB_IMAGE" \
+  -c /sb/nginx.conf -g 'daemon off;' >/dev/null
+wait_web "$SB"
+eq "$(code x "http://$SB/api/x")" 502 "standby /api -> 502"
+eq "$(c x "http://$SB/api/x")" '{"message":"Golden is not served from this server right now."}' "standby /api JSON body"
+eq "$(ctype "http://$SB/api/x")" "application/json" "standby /api content-type json"
+eq "$(c x "http://$SB/")" STANDBY-PAGE "standby page body"
+has "$(ctype "http://$SB/")" "text/html" "standby page content-type html"
+has "$(docker run --rm --network "$NET" --entrypoint curl "$CURL_IMAGE" -sI "http://$SB/api/x")" 'no-store' "standby /api no-store"
 
 echo "ALL OK"
