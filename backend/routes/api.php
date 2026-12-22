@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\BillingController;
 use App\Http\Controllers\Api\TransactionController;
 use App\Http\Controllers\Api\SeasonController;
 use App\Http\Controllers\Api\AccountController;
+use App\Http\Controllers\Api\HighAvailabilityController;
 use App\Http\Controllers\Api\IntegrationTokenController;
 use App\Http\Controllers\Api\PaymentMethodController;
 use App\Http\Controllers\Api\PppoeCustomerController;
@@ -233,6 +234,13 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/api-tokens', [IntegrationTokenController::class, 'index']);
         Route::post('/api-tokens', [IntegrationTokenController::class, 'store']);
         Route::delete('/api-tokens/{id}', [IntegrationTokenController::class, 'destroy']);
+    });
+
+    Route::middleware(['role:admin', 'permission:manage_high_availability'])->prefix('ha')->group(function () {
+        Route::get('/state', [HighAvailabilityController::class, 'state']);
+        Route::post('/requests', [HighAvailabilityController::class, 'request'])->middleware('throttle:ha-request');
+        Route::get('/orphans/{name}', [HighAvailabilityController::class, 'orphan']);
+        Route::post('/orphans/{name}/review', [HighAvailabilityController::class, 'review']);
     });
 
     Route::middleware('role:admin')->group(function () {

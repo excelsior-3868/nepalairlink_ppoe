@@ -73,6 +73,7 @@ services:
     container_name: airlink-backend-golden
     restart: "no"
     environment:
+      GOLDEN_HA_DIR: /var/lib/golden-ha
       DB_CONNECTION: mysql
       DB_HOST: golden-mariadb
       DB_PORT: 3306
@@ -135,6 +136,8 @@ services:
       # radius.log for ALL tenants, so Golden admins can see other tenants'
       # usernames in that tab. A per-tenant linelog would fix that.
       - radius_logs:/var/log/freeradius:ro
+      # HA host-agent files (state/status/history, ha-request.json); read-write so the API can queue a switch
+      - ${HA_DIR:-./ha}:/var/lib/golden-ha
     networks:
       - default
       - golden_link

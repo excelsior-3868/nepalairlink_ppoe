@@ -70,6 +70,7 @@ class DatabaseSeeder extends Seeder
             ['feature' => 'view_settings', 'display_name' => 'Settings Menu', 'category' => 'Navigation', 'description' => 'Show the Settings menu (System Load, NAS, Permissions, Logs)', 'admin' => 1, 'reseller' => 0, 'seller' => 0],
 
             ['feature' => 'manage_api_tokens', 'display_name' => 'Manage API Tokens', 'category' => 'Integrations', 'description' => 'Create and revoke API tokens for third-party integrations (e.g. a PMS selling vouchers)', 'admin' => 1, 'reseller' => 0, 'seller' => 0],
+            ['feature' => 'manage_high_availability', 'display_name' => 'High Availability', 'category' => 'Settings', 'description' => 'View High Availability status, switch the primary server and review orphaned writes', 'admin' => 1, 'reseller' => 0, 'seller' => 0],
 
             ['feature' => 'view_pppoe', 'display_name' => 'PPPoE Menu', 'category' => 'Navigation', 'description' => 'Show the PPPoE management menu (Subscribers, Sessions, Plans)', 'admin' => 1, 'reseller' => 1, 'seller' => 0],
             ['feature' => 'create_pppoe_plan', 'display_name' => 'Create PPPoE Plan', 'category' => 'PPPoE', 'description' => 'Define PPPoE broadband subscription packages on the PPPoE Plans page', 'admin' => 1, 'reseller' => 0, 'seller' => 0],

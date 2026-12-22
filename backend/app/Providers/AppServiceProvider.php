@@ -27,5 +27,8 @@ class AppServiceProvider extends ServiceProvider
             Limit::perMinute(5)->by(strtolower((string) $request->input('username')) . '|' . $request->ip()),
             Limit::perMinute(20)->by($request->ip()),
         ]);
+
+        // Switch requests: 5/min per user so a TOTP code cannot be brute-forced.
+        RateLimiter::for('ha-request', fn (Request $request) => Limit::perMinute(5)->by('ha|'.($request->user()?->id ?? $request->ip())));
     }
 }

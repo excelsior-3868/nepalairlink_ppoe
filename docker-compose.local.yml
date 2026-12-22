@@ -93,6 +93,7 @@ services:
     container_name: airlink-backend-golden
     restart: "no"
     environment:
+      GOLDEN_HA_DIR: /var/lib/golden-ha
       <<: *app-env
       TOTP_ISSUER: "${TOTP_ISSUER:-Golden Billing Login}"
       RUN_MIGRATIONS: 1
@@ -115,6 +116,8 @@ services:
     volumes:
       - radius_shared:/var/lib/airlink-radius
       - radius_logs:/var/log/freeradius:ro
+      # HA host-agent files (state/status/history, ha-request.json); read-write so the API can queue a switch
+      - ${HA_DIR:-./ha}:/var/lib/golden-ha
     networks:
       - default
       - golden_link

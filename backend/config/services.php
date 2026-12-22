@@ -42,6 +42,11 @@ return [
         'min_score' => (float) env('RECAPTCHA_MIN_SCORE', 0.5),
     ],
 
+    // Directory the HA host agent writes its state/status/history files to (and reads ha-request.json from).
+    'golden_ha' => [
+        'dir' => env('GOLDEN_HA_DIR', '/var/lib/golden-ha'),
+    ],
+
     // Name shown in the authenticator app next to the account (otpauth issuer).
     'totp' => [
         'issuer' => env('TOTP_ISSUER', 'Airlink'),
