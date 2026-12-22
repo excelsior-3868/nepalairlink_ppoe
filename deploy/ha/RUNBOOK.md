@@ -275,7 +275,7 @@ diff /usr/local/sbin/ovpn-health.sh /opt/golden-ha/deploy/ha/ovpn-health.sh
 Check: every difference is understood (role-marker follow, NMS container name). After T+80 (see the table):
 
 ```bash
-crontab -l | grep -c '^# replaced by /etc/cron.d/golden-ha'    # 1 on Local (on the VPS the line was commented at T+0 by hand: "#T0")
+crontab -l | grep -c '^# replaced by /etc/cron.d/golden-ha'    # 1 on Local (on the VPS the line was commented at T+0 by Freeze VPS: "#FREEZE ")
 crontab -l | grep -v '^#' | grep -c ovpn-health                  # 0
 grep -c ovpn-health /etc/cron.d/golden-ha                        # 1
 grep -c radacct-retention /etc/cron.d/golden-ha                  # 1 on Local, 0 on the VPS (its radacct volume is shared)
@@ -438,12 +438,12 @@ in your shell on each server first.
 | Time | Step | Command | Check |
 |---|---|---|---|
 | T-30 | Pre-flight | `systemctl is-active golden-link openvpn-client@goldenhub` (Local); fresh off-site backup: `/home/airlink_golden/deploy/backup-golden-db.sh`; router export: `curl -sk --pinnedpubkey "$MT_PINNED_KEY" -u "$MT_USER:$MT_PASS" -X POST "$MT_URL/rest/export" > /root/mt-pre-cutover.rsc`; `docker compose ps` on Local | all green else postpone |
-| T+0 | Freeze | VPS (from `/home/airlink_golden`): staff UI to maintenance (`. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; touch "$HA_DIR/maintenance"`, the same flag the planned switches use: the web answers 503); `systemctl disable --now golden-role-guard.timer`; `docker compose -f docker-compose.golden.yml stop queue scheduler nms golden-jobs`; `crontab -l | sed -E 's/^([^#].*(ovpn-health|correlate_cpe_serials|sync_ont_optical))/#T0 \1/' | crontab -` | no Golden jobs: `docker ps` shows no queue/scheduler/nms; `docker exec airlink-nms-golden ip link show tun0` fails or the container is stopped; `systemctl is-enabled golden-role-guard.timer` = disabled |
+| T+0 | Freeze | On the VPS: press **Freeze VPS** on Settings → High Availability (confirm `FREEZE VPS` + 2FA). It sets the frozen flag (staff UI read-only, nginx blocks the staff API), disables the role guard timer, stops queue/scheduler/nms/golden-jobs and comments the ovpn-health, correlate_cpe_serials and sync_ont_optical cron lines (`#FREEZE `). CLI fallback: `/opt/golden-ha/deploy/ha/freeze-vps.sh --freeze`. It does not touch RADIUS (that is T+5, a separate manual step). | HA page shows Frozen; no Golden jobs: `docker ps` shows no queue/scheduler/nms; `docker exec airlink-nms-golden ip link show tun0` fails or the container is stopped; `systemctl is-enabled golden-role-guard.timer` = disabled; `crontab -l \| grep -c '^#FREEZE '` = 3 on the VPS today (correlate_cpe_serials, sync_ont_optical, ovpn-health) |
 | T+5 | VPS RADIUS to buffered, replay paused | `ha_radmin "set module status golden_buffered alive"` then `ha_radmin "set module status sql_golden_primary dead"` | test login OK; detail file grows: `docker exec airlink-prod-freeradius ls -l /var/log/freeradius/radacct/golden-buffer/`; no new VPS `radacct` rows |
 | T+10 | Consistent dump + NAS list | `/home/airlink_golden/deploy/export-golden-state.sh /tmp/golden-export`; copy through the tunnel with `rsync` to Local | `sha256sum -c MANIFEST.txt` on Local |
 | T+20 | Restore on Local; NAS list into Local RADIUS | Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-golden.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-golden.conf` (`172.16.17.1`, `virtual_server = golden`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
-| T+35 | Start Local without jobs | `docker compose up -d app web freeradius` by hand (no `--profile jobs`; the role guard is still off, so it does not start services) | row counts equal to the VPS; staff UI works via the tunnel URL |
-| T+40 | **Go / no-go** | record the decision in the change log. After GO only, make Local writable: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_sql "SET GLOBAL read_only=OFF"` | decision recorded; `ha_sql "SELECT @@read_only"` = 0 on Local before T+42 (before the GO Local has taken no writes) |
+| T+35 | Start Local without jobs | `docker compose up -d app web freeradius` by hand (no `--profile jobs`; the role guard is still off, so it does not start services) | app container healthy; `docker exec airlink-backend-golden php artisan migrate:status` shows nothing pending; row counts equal to the VPS |
+| T+40 | **Go / no-go** | record the decision in the change log. After GO only, make Local writable: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_sql "SET GLOBAL read_only=OFF"` | decision recorded; `ha_sql "SELECT @@read_only"` = 0 on Local before T+42 (before the GO Local has taken no writes); after read_only=OFF: staff UI login works via the tunnel URL |
 | T+41 | Replay credentials match Local (no secret printed) | VPS: `docker exec airlink-prod-freeradius sed -n 's/^[[:space:]]*login[[:space:]]*=[[:space:]]*//p' /etc/freeradius/mods-enabled/sql_golden_primary` (the user, not secret) and `docker exec airlink-prod-freeradius sed -n 's/^[[:space:]]*password[[:space:]]*=[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' /etc/freeradius/mods-enabled/sql_golden_primary \| tr -d '\n' \| sha256sum`; Local: `sed -n 's/^DB_PASSWORD=//p' /data/golden_billing/.env \| tr -d '"\n' \| sha256sum` | login is `"airlink"` and the two hashes are equal (if the module takes the password from an environment variable, hash that variable the same way); else fix `sql_golden_primary` before T+42 |
 | T+42 | Replay buffered accounting into Local DB | On the VPS: `ha_radmin "set module status sql_golden_primary alive"` (the replay module's target is the reverse-tunnel forward `172.30.0.1:3307`, which is the Local DB) | buffer empty; Local open sessions equal the router's |
 | T+45 | MikroTik RADIUS: Local #1, VPS #2 (1.5 s); DNS `golden-disabled...` to 172.16.17.17; walled garden for both | network admin (or approved REST calls); router export before and after | `/radius monitor` shows Local answering; test login on Local; interim update in Local `radacct`; disconnect from staff UI drops the session; expired page loads |
@@ -461,6 +461,11 @@ Notes for the table:
 - `ha-watch` (VPS) promotes only after 180 s of "peer DB down AND MikroTik sees Local down". Enabling it at T+80, not
   earlier, avoids a takeover during the freeze.
 - The Laravel scheduler, queue and NMS run on **one server at a time**; on the VPS they are stopped at T+0.
+- While the VPS is frozen, re-running `install-ha.sh` is refused and deploys start only the database. Unfreeze first.
+- If someone deletes `HA_DIR/frozen` by hand while the cron lines are still `#FREEZE `-marked, Unfreeze refuses. First read
+  `guard_timer_was=` from the flag file (before deleting it), then restore: `crontab -l | sed 's/^#FREEZE //' | crontab -`
+  and the same for `/etc/cron.d/golden-ha` (`sed -i 's/^#FREEZE //' /etc/cron.d/golden-ha`), then re-enable the guard timer
+  (`systemctl enable --now golden-role-guard.timer`) if it was enabled.
 
 ### Rollback
 
@@ -470,10 +475,9 @@ Before T+40 (Local has no writes). `sql_golden_primary` stays dead; no module fi
 . /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env
 ha_radmin "set module status golden_buffered fail"          # VPS back to direct mode
 docker exec airlink-prod-freeradius ls /var/log/freeradius/radacct/golden-buffer/   # wait until no detail-* file is listed
-cd /home/airlink_golden && docker compose -f docker-compose.golden.yml start queue scheduler nms web app golden-jobs
-rm -f "$HA_DIR/maintenance"                                   # staff UI out of the T+0 maintenance mode
-crontab -l | sed 's|^#T0 ||' | crontab -                      # the ovpn-health, CPE and optical lines
-systemctl enable --now golden-role-guard.timer
+# Then press Unfreeze VPS on Settings -> High Availability (confirm `UNFREEZE VPS`), or run
+# /opt/golden-ha/deploy/ha/freeze-vps.sh --unfreeze. It restores the cron lines, removes the flag and re-enables the
+# role guard timer; the guard (marker primary) starts the services, so check `docker ps` afterwards.
 # Local: docker compose down
 ```
 
@@ -482,7 +486,7 @@ spool drains within about 30-60 s (held packets retry every 30 s). No module fil
 remain after 10 minutes, stop and escalate. (Behaviour proven by case (g) of `docker/freeradius/it/golden_modes.sh` in the Mera
 repository, branch `feat/golden-ha-radius`.)
 
-Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); test login answered by the VPS; `radacct` rows grow on the VPS; no buffered detail file left; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#T0'` = 0.
+Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); test login answered by the VPS; `radacct` rows grow on the VPS; no buffered detail file left; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#FREEZE '` = 0; HA page no longer shows Frozen.
 
 T+40 to T+60 (Local took writes; the VPS holds the drained accounting). This also undoes everything done at T+0 on the VPS:
 
@@ -495,13 +499,12 @@ docker compose --profile jobs stop queue scheduler nms golden-jobs
 ha_role_set primary
 ha_radmin "set module status golden_buffered fail"          # direct mode
 docker exec airlink-prod-freeradius ls /var/log/freeradius/radacct/golden-buffer/   # drains in ~30-60 s
-cd /home/airlink_golden && docker compose -f docker-compose.golden.yml start queue scheduler nms web app golden-jobs
-rm -f "$HA_DIR/maintenance"                                   # staff UI out of the T+0 maintenance mode
-crontab -l | sed 's|^#T0 ||' | crontab -                      # the ovpn-health, CPE and optical lines
-systemctl enable --now golden-role-guard.timer
+# Then press Unfreeze VPS on Settings -> High Availability (confirm `UNFREEZE VPS`), or run
+# /opt/golden-ha/deploy/ha/freeze-vps.sh --unfreeze. It restores the cron lines, removes the flag and re-enables the
+# role guard timer; the guard (marker primary) starts the services, so check `docker ps` afterwards.
 ```
 
-Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#T0'` = 0; the staff UI answers (no 503).
+Check: `ha_sql "SELECT @@read_only"` = 0; `ha_radmin "show module status golden_buffered"` = direct (fail); `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l | grep -c '^#FREEZE '` = 0; HA page no longer shows Frozen; the staff UI answers (no 503).
 Check: VPS row counts equal the Local dump; test login; jobs running on the VPS only.
 
 After T+60: no rollback. Use the designed takeover (drill (c) / (d) below).

@@ -247,6 +247,7 @@ docker compose logs -f app`}</Code>
           Golden can run on the Local server with the VPS as automatic secondary. The migration steps, the checks for each step and the failure
           drills are in <C>deploy/ha/RUNBOOK.md</C>. Server roles, replication lag, takeovers and the switch-back controls are on
           <b> Settings → High Availability</b>.
+          On migration day the first step is <b>Freeze VPS</b> on that page (it stops the Golden jobs and makes the VPS staff UI read-only).
         </p>
         <p>
           Before deploying a new version to a server that is part of the HA pair, follow the gate at the top of the runbook:
