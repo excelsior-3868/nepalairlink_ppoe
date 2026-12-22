@@ -145,6 +145,14 @@ eq "$(ctype "http://$WEB/api/nms/olts")" "application/json" "frozen nms content-
 hasnt "$(c x "http://$WEB/api/pppoe/customers")" maintenance "frozen body is not the maintenance page"
 for p in "${ALLOWED[@]}"; do reaches "$p"; done
 reaches "/api/me?x=1"
+echo "-- frozen: normalisation / bypass attempts (raw paths)"
+pcode() { code x --path-as-is "http://$WEB$1"; }
+for p in /api/ha/../pppoe/customers /api//pppoe/customers /api/ha/%2e%2e/pppoe/customers; do
+  eq "$(pcode "$p")" 503 "frozen bypass $p -> 503"
+done
+for p in /api/%68a/state //api//ha/state; do
+  has "$(c x --path-as-is "http://$WEB$p")" 'REQUEST_URI=' "frozen exempt after normalising $p reaches upstream"
+done
 eq "$(code x "http://$WEB/")" 200 "frozen: / served"
 eq "$(code x "http://$WEB/some/spa/route")" 200 "frozen: SPA route served"
 eq "$(code x "http://$WEB/index.html")" 200 "frozen: static asset served"

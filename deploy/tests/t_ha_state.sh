@@ -377,6 +377,9 @@ test_standby_nginx_snippet_matches_brief() {
 }
 # Behaviour, with a throwaway nginx on loopback ports under $TMP (skipped where nginx or root is missing).
 test_standby_nginx_snippet_behaviour() {
+  # Tests that start real services run only on Local (it/web.sh covers this snippet there); this host is the
+  # live VPS, so opt in explicitly with HA_NGINX_BEHAVIOUR=1.
+  [ "${HA_NGINX_BEHAVIOUR:-}" = 1 ] || { echo "SKIP: set HA_NGINX_BEHAVIOUR=1 to start a throwaway nginx (covered by it/web.sh on Local)"; return 0; }
   command -v nginx >/dev/null 2>&1 && [ "$(id -u)" = 0 ] || { echo "skip: needs nginx and root"; return 0; }
   local S="$TMP/ngx" p1 p2 p3
   read -r p1 p2 p3 < <(python3 -c 'import socket
