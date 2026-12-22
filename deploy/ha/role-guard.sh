@@ -55,10 +55,21 @@ stack_up() {
   act ha_compose --profile jobs up -d --no-deps --no-build $set || ha_log "WARN: compose up failed"
 }
 stack_stop() { act ha_compose --profile jobs stop $STOP_SET || ha_log "WARN: compose stop failed"; }
+# read_only OFF is only ever set on a primary: a failure there leaves the writer read-only (every write fails),
+# so it is a crit alert, deduplicated (HA_DIR/role-guard.ro.alert) until a later run succeeds.
+RO_ALERT="$HA_DIR/role-guard.ro.alert"
 read_only() {
-  act ha_sql_nolog "SET GLOBAL read_only=$1;" && return 0
+  if act ha_sql_nolog "SET GLOBAL read_only=$1;"; then
+    [ "$1" != OFF ] || [ "$DRY" = 1 ] || rm -f "$RO_ALERT"
+    return 0
+  fi
   if [ "$1" = ON ]; then ha_alert crit "SET GLOBAL read_only=ON failed: DB may still accept writes"
-  else ha_log "WARN: SET GLOBAL read_only=$1 failed"; fi
+  elif [ ! -e "$RO_ALERT" ]; then
+    ha_alert crit "SET GLOBAL read_only=OFF failed on the $HA_SITE primary: the database stays read-only (writes fail)"
+    : > "$RO_ALERT"
+  else
+    ha_log "WARN: SET GLOBAL read_only=OFF failed again (alerted already)"
+  fi
 }
 write_state() { # <role> [clear-desired]
   local extra=""

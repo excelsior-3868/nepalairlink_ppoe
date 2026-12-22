@@ -511,3 +511,28 @@ test_guard_unfrozen_primary_sets_radius_direct_again() {
   _guard_run
   assert_contains "$(_calls)" "radmin -e set module status golden_buffered fail"
 }
+# ---- primary that cannot open its database: crit, deduplicated (pre-deploy ruling) ---------------------
+test_guard_primary_read_only_off_failure_alerts_crit_once() {
+  for site in vps local; do
+    rm -rf "$TMP/ha" "$TMP/calls.log" "$TMP/order.log" "$TMP/docker.count" "$TMP"/stub.docker.rc.*
+    if [ "$site" = vps ]; then _guard_env vps primary vps; else _guard_env local primary local; fi
+    echo 1 > "$TMP/stub.docker.rc.1"   # call 1: SET GLOBAL read_only=OFF
+    _guard_run
+    assert_eq "$(grep -c 'crit SET GLOBAL read_only=OFF failed on the '"$site"' primary' "$HA_DIR/ha-alerts.log")" 1 "($site)"
+    assert_file "$HA_DIR/role-guard.ro.alert"
+    # still failing: no second alert, a log line instead
+    rm -f "$TMP/docker.count"; _guard_run
+    assert_eq "$(grep -c 'read_only=OFF failed' "$HA_DIR/ha-alerts.log")" 1 "($site)"
+    assert_contains "$(cat "$HA_DIR/ha-history.log")" "read_only=OFF failed again (alerted already)"
+    # recovered: the dedupe resets, so the next failure alerts again
+    rm -f "$TMP/docker.count" "$TMP/stub.docker.rc.1"; _guard_run
+    [ ! -e "$HA_DIR/role-guard.ro.alert" ]
+    echo 1 > "$TMP/stub.docker.rc.1"; rm -f "$TMP/docker.count"; _guard_run
+    assert_eq "$(grep -c 'read_only=OFF failed on the' "$HA_DIR/ha-alerts.log")" 2 "($site)"
+    assert_eq "$(cat "$HA_DIR/role")" primary
+  done
+  # --dry-run never alerts or writes the dedupe file
+  rm -rf "$TMP/ha" "$TMP/docker.count"; _guard_env vps primary vps
+  _guard_run --dry-run
+  [ ! -s "$HA_DIR/ha-alerts.log" ] && [ ! -e "$HA_DIR/role-guard.ro.alert" ]
+}

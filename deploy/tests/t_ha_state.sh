@@ -327,7 +327,8 @@ test_install_ha_env_example_is_placeholder_only() {
   grep -q '^HA_DIR=@HA_DIR@' "$ex"
   grep -qx 'MT_PASS=' "$ex"; grep -qx 'MT_URL=' "$ex"; grep -qx 'HA_ADMIN_PASSWORD=' "$ex"
   # no secret placeholder (they would make ha_load_env die): only the installer-rendered keys keep @...@
-  ! grep -Ev '^(HA_SITE|HA_DIR|COMPOSE_DIR)=' "$ex" | grep -Eq '^[A-Z_]+=.*@[A-Z_]+@'
+  ! grep -Ev '^(HA_SITE|HA_DIR|COMPOSE_DIR|DB_CONTAINER|RADIUS_CONTAINER)=' "$ex" | grep -Eq '^[A-Z_]+=.*@[A-Z_]+@'
+  grep -q '^DB_CONTAINER=@DB_CONTAINER@$' "$ex"; grep -q '^RADIUS_CONTAINER=@RADIUS_CONTAINER@$' "$ex"
   grep -q '^@COMPOSE_FILE_LINE@$' "$ex"
   grep -q '^HA_GUARD_JOBS=0$' "$ex"
 }
@@ -531,4 +532,92 @@ test_install_staged_run_never_touches_real_crontab() {
   unset HA_CRONTAB; _mt_seed
   out="$(bash "$INSTALL_HA" --site local --enable 2>&1)"
   assert_contains "$out" "root crontab not touched"
+}
+
+# ---- pre-deploy: --no-link, --compose-dir, site container names --------------------------------------------
+test_install_no_link_skips_the_link_on_the_vps() {
+  local r="$TMP/root-nolink" out
+  out="$(HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link 2>&1)" || { echo "$out"; return 1; }
+  assert_contains "$out" "link: skipped (--no-link)"
+  [ ! -e "$r/home/golden-link/.ssh/authorized_keys" ] || { echo "    authorized_keys written"; return 1; }
+  [ ! -e "$r/etc/ssh/sshd_config.d/golden-link.conf" ] || { echo "    sshd snippet written"; return 1; }
+  assert_not_contains "$out" "ufw allow from 172.30.0.0/16"
+  assert_not_contains "$out" "useradd"
+  assert_not_contains "$out" "reload ssh"
+  # the rest is installed as usual
+  [ -x "$r/opt/golden-ha/deploy/ha/role-guard.sh" ] && [ -e "$r/etc/golden-ha/ha.env" ] && [ -e "$r/etc/systemd/system/golden-role-guard.timer" ]
+  # dry run, no --egress-ip / --pubkey-file needed
+  out="$(_inst --site vps --no-link)"
+  assert_contains "$out" "+ link: skipped (--no-link)"
+  assert_not_contains "$out" "authorized_keys line"
+  assert_not_contains "$out" "sshd -t"
+  # without --no-link the dry run lists the link again, and a real run without the values still dies
+  assert_contains "$(_inst --site vps)" "authorized_keys line"
+  local rc=0; HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  # a later run without --no-link installs the link
+  echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" >/dev/null 2>&1
+  assert_file "$r/home/golden-link/.ssh/authorized_keys"
+  assert_file "$r/etc/ssh/sshd_config.d/golden-link.conf"
+  # Local: refused (the flag is VPS only)
+  rc=0; out="$(bash "$INSTALL_HA" --site local --no-link --dry-run 2>&1)" || rc=$?
+  assert_eq "$rc" 1; assert_contains "$out" "--no-link is for --site vps only"
+}
+test_install_compose_dir_sets_ha_env_and_compose_env() {
+  local cd="$TMP/golden" r="$TMP/root-cd" out rc
+  mkdir -p "$cd"; : > "$cd/docker-compose.golden.yml"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link --compose-dir "$cd/" >/dev/null 2>&1
+  assert_eq "$(grep '^COMPOSE_DIR=' "$r/etc/golden-ha/ha.env")" "COMPOSE_DIR=$cd"
+  assert_eq "$(grep '^HA_DIR=' "$r$cd/.env")" "HA_DIR=/var/lib/golden-ha"
+  assert_eq "$(grep '^GOLDEN_DB_CNF=' "$r$cd/.env")" "GOLDEN_DB_CNF=golden-replica.cnf"
+  # an existing value is kept without --compose-dir, replaced with it
+  sed -i 's|^COMPOSE_DIR=.*|COMPOSE_DIR=/srv/other|' "$r/etc/golden-ha/ha.env"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link >/dev/null 2>&1
+  assert_eq "$(grep '^COMPOSE_DIR=' "$r/etc/golden-ha/ha.env")" "COMPOSE_DIR=/srv/other"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link --compose-dir "$cd" >/dev/null 2>&1
+  assert_eq "$(grep -c '^COMPOSE_DIR=' "$r/etc/golden-ha/ha.env")" 1
+  assert_eq "$(grep '^COMPOSE_DIR=' "$r/etc/golden-ha/ha.env")" "COMPOSE_DIR=$cd"
+  # dry run shows it
+  assert_contains "$(_inst --site vps --no-link --compose-dir "$cd")" "COMPOSE_DIR=$cd"
+  # bad dirs: nothing changed
+  for bad in "$TMP/missing" "$TMP" relative/dir; do
+    rc=0; out="$(HA_INSTALL_ROOT="$TMP/root-bad" bash "$INSTALL_HA" --site vps --no-link --compose-dir "$bad" 2>&1)" || rc=$?
+    assert_eq "$rc" 1 "($bad)"
+    assert_contains "$out" "--compose-dir"
+    [ ! -e "$TMP/root-bad" ] || { echo "    ($bad) the installer wrote files"; return 1; }
+  done
+  # Local needs docker-compose.yml or docker-compose.local.yml
+  mkdir -p "$TMP/loc"; : > "$TMP/loc/docker-compose.golden.yml"
+  rc=0; HA_INSTALL_ROOT="$TMP/root-loc" bash "$INSTALL_HA" --site local --compose-dir "$TMP/loc" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" 1
+  : > "$TMP/loc/docker-compose.yml"
+  HA_INSTALL_ROOT="$TMP/root-loc" bash "$INSTALL_HA" --site local --compose-dir "$TMP/loc" >/dev/null 2>&1
+  assert_eq "$(grep '^COMPOSE_DIR=' "$TMP/root-loc/etc/golden-ha/ha.env")" "COMPOSE_DIR=$TMP/loc"
+}
+test_install_site_container_defaults() {
+  # the names match the compose files
+  grep -q 'container_name: airlink-mariadb-golden' "$REPO_ROOT/docker-compose.golden.yml"
+  grep -q 'container_name: airlink-mariadb-golden' "$REPO_ROOT/docker-compose.local.yml"
+  grep -q 'container_name: airlink-golden-freeradius' "$REPO_ROOT/docker-compose.local.yml"
+  out="$(bash "$INSTALL_HA" --site vps --render ha-env)"
+  assert_contains "$out" $'\nDB_CONTAINER=airlink-mariadb-golden\n'
+  assert_contains "$out" $'\nRADIUS_CONTAINER=airlink-prod-freeradius\n'
+  assert_contains "$out" "COMPOSE_FILE=docker-compose.golden.yml"
+  out="$(bash "$INSTALL_HA" --site local --render ha-env)"
+  assert_contains "$out" $'\nDB_CONTAINER=airlink-mariadb-golden\n'
+  assert_contains "$out" $'\nRADIUS_CONTAINER=airlink-golden-freeradius\n'
+  assert_not_contains "$out" "@DB_CONTAINER@"
+  # an existing ha.env: missing or empty keys get the site default, existing values are kept
+  local r="$TMP/root-ct" E
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link >/dev/null 2>&1
+  E="$r/etc/golden-ha/ha.env"
+  sed -i -e '/^DB_CONTAINER=/d' -e 's/^RADIUS_CONTAINER=.*/RADIUS_CONTAINER=/' "$E"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link >/dev/null 2>&1
+  assert_eq "$(grep '^DB_CONTAINER=' "$E")" "DB_CONTAINER=airlink-mariadb-golden"
+  assert_eq "$(grep '^RADIUS_CONTAINER=' "$E")" "RADIUS_CONTAINER=airlink-prod-freeradius"
+  sed -i 's/^DB_CONTAINER=.*/DB_CONTAINER=custom-db/' "$E"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site vps --no-link >/dev/null 2>&1
+  assert_eq "$(grep '^DB_CONTAINER=' "$E")" "DB_CONTAINER=custom-db"
+  assert_eq "$(stat -c %a "$E")" 600
 }

@@ -5,7 +5,14 @@
 #     entry is written, the old root-crontab ovpn-health line is kept; ha.env gets HA_AGENT_ACTIONS=freeze,unfreeze
 #     when the key is missing (restricted agent). --enable also does exactly those (systemctl enable --now,
 #     cron.d, crontab retirement, HA_GUARD_JOBS=1, HA_AGENT_ACTIONS=all): the cut-over step.
-#     VPS also needs: --egress-ip IP --pubkey-file FILE   (placeholders are printed in --dry-run)
+#     VPS also needs: --egress-ip IP --pubkey-file FILE   (placeholders are printed in --dry-run), unless
+#     --no-link (VPS): the golden-link part (user, authorized_keys, sshd snippet + reload, ufw) is skipped;
+#       a later run without --no-link installs it.
+#   --compose-dir DIR   COMPOSE_DIR in ha.env (overrides an existing value) and DIR/.env as the compose .env;
+#     DIR must hold the site's compose file (VPS docker-compose.golden.yml; Local docker-compose.yml or
+#     docker-compose.local.yml), else nothing is changed.
+#   ha.env keys rendered per site when missing (existing values kept): DB_CONTAINER, RADIUS_CONTAINER and,
+#     on the VPS, COMPOSE_FILE.
 #     Local optional: --key-file FILE --known-hosts-file FILE
 #   --print-authorized-keys   print the rendered authorized_keys line and exit
 #   --render cron|agent-path|ha-env|logrotate   print that rendered file for --site and exit
@@ -53,7 +60,7 @@ run() {
   "$@"
 }
 
-SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0; ENABLE=0
+SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0; ENABLE=0; NO_LINK=0; COMPOSE_DIR_ARG=""
 # HA_INSTALL_ROOT stages the whole install under another directory (tests, rehearsals): every file path
 # below gets that prefix, and commands with system-wide effect (systemctl, ufw, useradd, chown, chgrp,
 # sshd) are skipped. Empty (default) = the real system. The tests always set it to a $TMP directory.
@@ -72,7 +79,7 @@ ha_paths
 RENDER=""
 
 ha_usage() {
-  echo "Usage: install-ha.sh --site local|vps [--dry-run] [--enable] [--egress-ip IP --pubkey-file FILE]" \
+  echo "Usage: install-ha.sh --site local|vps [--dry-run] [--enable] [--no-link | --egress-ip IP --pubkey-file FILE] [--compose-dir DIR]" \
        "[--key-file FILE] [--known-hosts-file FILE] [--print-authorized-keys] [--render WHAT]" >&2
 }
 
@@ -81,12 +88,13 @@ ha_parse_args() {
     case "$1" in
       --dry-run) DRY_RUN=1 ;;
       --enable) ENABLE=1 ;;
+      --no-link) NO_LINK=1 ;;
       --print-authorized-keys) PRINT_AK=1 ;;
-      --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file|--render)
+      --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file|--render|--compose-dir)
         [ $# -ge 2 ] || die "$1 needs a value"
         case "$1" in
           --site) SITE="$2" ;; --egress-ip) EGRESS_IP="$2" ;; --pubkey-file) PUBKEY_FILE="$2" ;;
-          --render) RENDER="$2" ;;
+          --render) RENDER="$2" ;; --compose-dir) COMPOSE_DIR_ARG="$2" ;;
           --key-file) KEY_FILE="$2" ;; --known-hosts-file) KNOWN_HOSTS_FILE="$2" ;;
         esac
         shift ;;
@@ -210,9 +218,21 @@ render_ha_env() {
   local line; line="$(cat "$HA_HERE/ha.env.example")"
   line="${line//@HA_SITE@/$SITE}"
   line="${line//@HA_DIR@/$(ha_dir_for_site)}"
-  line="${line//@COMPOSE_DIR@/$INSTALL_DIR}"
+  line="${line//@COMPOSE_DIR@/${COMPOSE_DIR_ARG:-$INSTALL_DIR}}"
+  line="${line//@DB_CONTAINER@/$(site_default DB_CONTAINER)}"
+  line="${line//@RADIUS_CONTAINER@/$(site_default RADIUS_CONTAINER)}"
   line="${line//@COMPOSE_FILE_LINE@/$(compose_file_line)}"
   printf '%s\n' "$line"
+}
+
+# site_default <KEY>: the container names of this site's compose files (docker-compose.golden.yml on the VPS,
+# whose RADIUS is the shared airlink-prod-freeradius of the other stack; docker-compose.local.yml on Local).
+site_default() {
+  case "$SITE:$1" in
+    *:DB_CONTAINER) echo airlink-mariadb-golden ;;
+    vps:RADIUS_CONTAINER) echo airlink-prod-freeradius ;;
+    local:RADIUS_CONTAINER) echo airlink-golden-freeradius ;;
+  esac
 }
 
 # The VPS checkout holds several compose files: COMPOSE_FILE is required there (ha_load_env checks it).
@@ -237,9 +257,14 @@ ha_env_write() {
     if [ "$SITE" = vps ] && ! grep -q '^COMPOSE_FILE=.' "$HA_ENV_FILE"; then
       set_env_var "$HA_ENV_FILE" COMPOSE_FILE docker-compose.golden.yml
     fi
+    local k
+    for k in DB_CONTAINER RADIUS_CONTAINER; do
+      grep -q "^$k=." "$HA_ENV_FILE" || set_env_var "$HA_ENV_FILE" "$k" "$(site_default "$k")"
+    done
+    [ -z "$COMPOSE_DIR_ARG" ] || set_env_var "$HA_ENV_FILE" COMPOSE_DIR "$COMPOSE_DIR_ARG"
     chmod 600 "$HA_ENV_FILE"
   else
-    [ "$DRY_RUN" = 1 ] && echo "+ note: an existing $HA_ENV_FILE is kept (secrets untouched); only HA_SITE and HA_DIR=$dir are set in place (VPS: COMPOSE_FILE when missing)"
+    [ "$DRY_RUN" = 1 ] && echo "+ note: an existing $HA_ENV_FILE is kept (secrets untouched); only HA_SITE and HA_DIR=$dir are set in place (VPS: COMPOSE_FILE when missing; DB_CONTAINER=$(site_default DB_CONTAINER), RADIUS_CONTAINER=$(site_default RADIUS_CONTAINER) when missing${COMPOSE_DIR_ARG:+; COMPOSE_DIR=$COMPOSE_DIR_ARG})"
     render_ha_env | write_file "$HA_ENV_FILE" 600
     [ "$DRY_RUN" = 1 ] || log "note: fill in the empty secrets in $HA_ENV_FILE: the DB passwords before apply-golden-ha-sql.sh, MT_URL/MT_USER/MT_PASS/MT_PINNED_KEY before --enable"
   fi
@@ -349,7 +374,8 @@ install_ha_dir() {
   # Compose project: HA_COMPOSE_ENV, else COMPOSE_DIR of an existing ha.env (this script may run from the
   # installed copy), else the checkout this script belongs to. A staged install keeps it under the root.
   local cdir=""
-  [ -r "$HA_ENV_FILE" ] && cdir="$(sed -n 's/^COMPOSE_DIR=//p' "$HA_ENV_FILE" | head -n1)"
+  if [ -n "$COMPOSE_DIR_ARG" ]; then cdir="$COMPOSE_DIR_ARG"
+  elif [ -r "$HA_ENV_FILE" ]; then cdir="$(sed -n 's/^COMPOSE_DIR=//p' "$HA_ENV_FILE" | head -n1)"; fi
   local cenv="${HA_COMPOSE_ENV:-$R${cdir:-$INSTALL_DIR}/.env}"
   [ -z "$R" ] || run install -d -m 755 "$(dirname "$cenv")"
   set_env_var "$cenv" HA_DIR "$dir"
@@ -415,6 +441,18 @@ ha_main() {
     logrotate) render_logrotate; return ;;
     *) die "--render: cron|agent-path|ha-env|logrotate" ;;
   esac
+  [ "$NO_LINK" != 1 ] || [ "$SITE" = vps ] || die "--no-link is for --site vps only"
+  if [ -n "$COMPOSE_DIR_ARG" ]; then
+    case "$COMPOSE_DIR_ARG" in /*) ;; *) die "--compose-dir must be an absolute path: '$COMPOSE_DIR_ARG'" ;; esac
+    [ -d "$COMPOSE_DIR_ARG" ] || die "--compose-dir $COMPOSE_DIR_ARG is not a directory: nothing changed"
+    if [ "$SITE" = vps ]; then
+      [ -f "$COMPOSE_DIR_ARG/docker-compose.golden.yml" ] || die "--compose-dir $COMPOSE_DIR_ARG has no docker-compose.golden.yml: nothing changed"
+    else
+      [ -f "$COMPOSE_DIR_ARG/docker-compose.yml" ] || [ -f "$COMPOSE_DIR_ARG/docker-compose.local.yml" ] \
+        || die "--compose-dir $COMPOSE_DIR_ARG has no docker-compose.yml or docker-compose.local.yml: nothing changed"
+    fi
+    COMPOSE_DIR_ARG="${COMPOSE_DIR_ARG%/}"
+  fi
   _ha_safe_target "$CONF_DIR"        # test context without a staging root dies here, before any change
   # A frozen VPS (freeze-vps.sh): a re-install rewrites /etc/cron.d/golden-ha (ovpn-health active again)
   # and the units: refuse before any change.
@@ -440,13 +478,18 @@ ha_main() {
   fi
   ha_preflight
   # Render once, before any change: dies on bad/missing values (a --pubkey-file may be a pipe: read once).
-  if [ "$SITE" = vps ]; then AK_LINE="$(render_authorized_keys)"; fi
+  if [ "$SITE" = vps ] && [ "$NO_LINK" != 1 ]; then AK_LINE="$(render_authorized_keys)"; fi
   install_tree
   ha_env_write
   install_ha_dir
   case "$SITE" in
     local) install_link_local ;;
-    vps) install_link_vps ;;
+    vps)
+      if [ "$NO_LINK" = 1 ]; then
+        if [ "$DRY_RUN" = 1 ]; then echo "+ link: skipped (--no-link)"; else log "link: skipped (--no-link): no golden-link user, authorized_keys, sshd snippet or ufw rule"; fi
+      else
+        install_link_vps
+      fi ;;
   esac
   install_repl_monitor
   install_ha_core
