@@ -31,7 +31,7 @@ for k in "site role peer_role primary since replication tunnel_up mikrotik last_
     assert k in d, k
 assert d["site"]=="local" and d["role"]=="primary" and d["peer_role"]=="secondary"
 assert d["primary"]=="local" and d["tunnel_up"] is True
-assert d["mikrotik"]=={"reachable":True,"radius_order":["local","vps"]}, d["mikrotik"]
+assert d["mikrotik"]=={"configured":True,"reachable":True,"radius_order":["local","vps"]}, d["mikrotik"]
 assert d["last_takeover"]["reason"]=="auto" and d["last_takeover"]["at"].endswith("Z")
 assert d["orphans"]==[{"name":"a.sql","reviewed_by":None},{"name":"b.sql","reviewed_by":"admin"}], d["orphans"]
 assert d["since"].endswith("Z")
@@ -56,7 +56,7 @@ test_state_peer_unknown_when_tunnel_down() {
   assert_eq "$(_state_json primary)" '"local"'
   assert_eq "$(_state_json orphans)" '[]'
   assert_eq "$(_state_json last_takeover)" null
-  assert_eq "$(_state_json mikrotik)" '{"reachable": true, "radius_order": ["local", "vps"]}'
+  assert_eq "$(_state_json mikrotik)" '{"configured": true, "reachable": true, "radius_order": ["local", "vps"]}'
 }
 test_state_primary_unknown_when_order_and_roles_disagree() {
   _state_setup local primary vps      # MikroTik says vps first, this node thinks it is primary
@@ -68,7 +68,7 @@ test_state_mikrotik_down() {
   _state_setup local primary local
   _state_peer_ok secondary; touch "$TMP/mt.down"
   bash "$STATE" </dev/null
-  assert_eq "$(_state_json mikrotik)" '{"reachable": false, "radius_order": []}'
+  assert_eq "$(_state_json mikrotik)" '{"configured": true, "reachable": false, "radius_order": []}'
   assert_eq "$(_state_json primary)" '"unknown"'
 }
 test_state_never_writes_db_or_alerts() {
