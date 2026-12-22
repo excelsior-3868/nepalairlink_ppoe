@@ -187,3 +187,13 @@ test_ship_images_deploy_up_failure_stops_the_deploy() {
   assert_not_contains "$(cat "$TMP/remote.log")" " up -d"
   [ ! -e "$TMP/local/.deployed_tag" ]
 }
+# radacct DATETIMEs are written by FreeRADIUS with FROM_UNIXTIME(), i.e. in the database's time zone. The VPS
+# database runs on UTC (no TZ), so Local's must too: else sessions after the cut-over are 5:45 h off the history.
+test_compose_golden_mariadb_runs_on_utc_like_the_vps() {
+  local tz
+  tz="$(_cfg config --format json | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["golden-mariadb"].get("environment") or {}).get("TZ",""))')"
+  case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    Local golden-mariadb TZ=$tz (VPS: UTC)"; return 1 ;; esac
+  tz="$(docker compose -f "$REPO_ROOT/docker-compose.golden.yml" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config --format json 2>/dev/null \
+        | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["golden-mariadb"].get("environment") or {}).get("TZ",""))')"
+  case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    VPS golden-mariadb TZ=$tz"; return 1 ;; esac
+}

@@ -95,13 +95,15 @@ Check: plain RouterOS text (`# ... by RouterOS`), not JSON or an error. Keep a f
 
 ### 1.2 OLT VPN login for Local
 
-The network admin creates a **separate** OVPN login for the Local server on the Golden MikroTik
-(`182.93.80.178:1194/tcp`). Do not reuse the VPS NMS login unless there is no choice.
+Local reaches only Golden-HUB-Fedi (172.16.16.11) directly; the other OLTs (172.16.16.3/.4/.5/.7/.8/.9, telnet 23)
+need the OLT VPN, `olt.ovpn` to the Golden MikroTik `182.93.80.178:1194/tcp` (reachable from Local). Staged on
+2026-12-22 with the **same login as the VPS NMS**:
 
-- Keep the credentials ready; they go into Local `.env` at T+50 only (`NMS_VPN_CONFIG=/vpn/olt.ovpn`,
-  `OPENVPN_USER`, `OPENVPN_PASS`, `OPENVPN_KEY_PASS`). Never in git.
-- `vpn/olt.ovpn` must contain `data-ciphers AES-256-CBC:...` (OpenVPN 2.6 dropped it from the defaults).
-- The OLT access lists must allow the Local login's tunnel address (checked read-only in Phase 2).
+- `/data/golden_billing/vpn/olt.ovpn` (mode 600, same checksum as the VPS copy) and `OPENVPN_USER`, `OPENVPN_PASS`,
+  `OPENVPN_KEY_PASS` in Local `.env`. Never in git.
+- `NMS_VPN_CONFIG` stays empty until T+50: one login, so the two servers must never be connected at once. The VPS
+  side is down from T+0 (Freeze stops its NMS and comments `ovpn-health`).
+- The OLT telnet logins are in the database (`olts.login_pass_enc`); `NMS_SECRET_KEY` is the same on both servers.
 
 ### 1.3 Outbound SSH from Local to the VPS
 
@@ -296,7 +298,10 @@ grep -c ovpn-health /etc/cron.d/golden-ha                        # 1
 grep -c radacct-retention /etc/cron.d/golden-ha                  # 1 on Local, 0 on the VPS (its radacct volume is shared)
 ```
 
-### 1.10 Shared FreeRADIUS rollout (Task 8, Mera repo)
+### 1.10 Shared FreeRADIUS rollout (Task 8, Mera repo): optional, not part of the cut-over
+
+The cut-over no longer buffers accounting on the VPS: the gap is carried over with `acct-catchup.sh` (T+5, T+56).
+This rollout is only needed for buffered mode in a later automatic takeover; skip it for the migration.
 
 Task 8 lives in the Mera repository, branch `feat/golden-ha-radius`, in the `/home/airlink_mera` worktree. It rebuilds
 the **shared** `airlink-prod-freeradius`, which serves Mera, Annapurna and Golden: expect a ~10-30 s RADIUS gap
@@ -318,18 +323,18 @@ ha_radmin "set module status golden_buffered fail"      # VPS in direct mode whi
 
 Check: test login OK for Mera, Annapurna, Golden; `radclient`/portal login unchanged; `radacct` rows still arrive.
 
-### 1.11 radacct must have a unique key (before buffered replay)
+### 1.11 radacct must have a unique key (acct-catchup matches on it)
 
-Buffered replay re-inserts accounting; duplicates must be rejected, not doubled.
+`acct-catchup.sh` matches sessions on `acctuniqueid`; duplicates must be rejected, not doubled.
 
 ```bash
 . /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env
-ha_sql "SHOW INDEX FROM airlink_golden.radacct WHERE Key_name='acctuniqueid' AND Non_unique=0"
+ha_sql "SHOW INDEX FROM airlink_golden.radacct WHERE Column_name='acctuniqueid' AND Non_unique=0"
 ```
 
 (`ha_sql` reads the root password inside the DB container from `MARIADB_ROOT_PASSWORD`, i.e. `DB_ROOT_PASSWORD` in the compose `.env`; it is never printed.)
 
-Check: one row (`UNIQUE` on `acctuniqueid`). No row: stop, add the unique index first (it fails if duplicates exist; clean those first).
+Check: one row (`UNIQUE` on `acctuniqueid`, today named `radacct_acctuniqueid_unique`). No row: stop, add the unique index first (it fails if duplicates exist; clean those first).
 
 ### 1.12 Deploy the same image tag to both servers
 
@@ -396,6 +401,20 @@ read-only until then).
 
 ---
 
+### 1.14 Local database on UTC, like the VPS
+
+FreeRADIUS writes `radacct` times with `FROM_UNIXTIME()`, in the database's time zone. The VPS database runs on UTC
+and the restored history is UTC; Local's ran on Asia/Kathmandu (2026-12-22), which would put every session after the
+cut-over 5:45 h off. `docker-compose.local.yml` now sets `TZ: UTC` on `golden-mariadb` only. On Local (no traffic yet):
+
+```bash
+cd /data/golden_billing    # after copying the updated docker-compose.local.yml in as docker-compose.yml
+docker compose up -d --no-deps golden-mariadb
+docker exec airlink-mariadb-golden sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -e "SELECT @@system_time_zone, NOW(), UTC_TIMESTAMP()"'
+```
+
+Check: `UTC` and the two times equal; the same `SELECT NOW()` on the VPS database agrees within seconds.
+
 ## Phase 2: rehearsal (1-2 nights before)
 
 Against the Local server only; the VPS database is untouched.
@@ -454,16 +473,16 @@ in your shell on each server first.
 |---|---|---|---|
 | T-30 | Pre-flight | `systemctl is-active golden-link openvpn-client@goldenhub` (Local); fresh off-site backup: `/home/airlink_golden/deploy/backup-golden-db.sh`; router export: `curl -sk --pinnedpubkey "$MT_PINNED_KEY" -u "$MT_USER:$MT_PASS" -X POST "$MT_URL/rest/export" > /root/mt-pre-cutover.rsc`; `docker compose ps` on Local | all green else postpone |
 | T+0 | Freeze | On the VPS: press **Freeze VPS** on Settings → High Availability (confirm `FREEZE VPS` + 2FA; the restricted agent from 1.6 carries it out). It sets the frozen flag (staff UI read-only, nginx blocks the staff API), stops queue/scheduler/nms/golden-jobs and comments the ovpn-health, correlate_cpe_serials and sync_ont_optical cron lines (`#FREEZE `). The role guard timer stays enabled: the guard honours the flag (database open, app and web up, the four services never started, RADIUS mode left alone), so a VPS reboot during the freeze brings the read-only UI back. CLI fallback: `/opt/golden-ha/deploy/ha/freeze-vps.sh --freeze` (it refreshes the HA state at once, so the page and the frozen screen follow). It does not touch RADIUS (that is T+5, a separate manual step). | HA page shows Frozen; no Golden jobs: `docker ps` shows no queue/scheduler/nms; `docker exec airlink-nms-golden ip link show tun0` fails or the container is stopped; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l \| grep -c '^#FREEZE '` = 3 on the VPS today (correlate_cpe_serials, sync_ont_optical, ovpn-health) |
-| T+5 | VPS RADIUS to buffered, replay paused | `ha_radmin "set module status golden_buffered alive"` then `ha_radmin "set module status sql_golden_primary dead"` (the guard keeps this: while frozen it never sets the RADIUS mode on the primary) | test login OK; one minute later `ha_radmin "show module status golden_buffered"` still alive; detail file grows: `docker exec airlink-prod-freeradius ls -l /var/log/freeradius/radacct/golden-buffer/`; no new VPS `radacct` rows |
+| T+5 | Note the catch-up start (no RADIUS change) | VPS, just before T+10: `ha_sql "SELECT NOW()"` and write it down as `SINCE` (database clock, UTC). RADIUS is not touched: the shared server keeps writing Golden accounting into the VPS database until the switch; T+56 carries it over | `SINCE` recorded; test login OK |
 | T+10 | Consistent dump + NAS list | `/home/airlink_golden/deploy/export-golden-state.sh /tmp/golden-export`; copy through the tunnel with `rsync` to Local | `sha256sum -c MANIFEST.txt` on Local |
 | T+20 | Restore on Local; NAS list into Local RADIUS | Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-golden.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-golden.conf` (`172.16.17.1`, `virtual_server = golden`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
 | T+35 | Start Local without jobs | `docker compose up -d app web freeradius` by hand (no `--profile jobs`; the role guard is still off, so it does not start services) | app container healthy; `docker exec airlink-backend-golden php artisan migrate:status` shows nothing pending; row counts equal to the VPS |
 | T+40 | **Go / no-go** | record the decision in the change log. After GO only, make Local writable: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_sql "SET GLOBAL read_only=OFF"` | decision recorded; `ha_sql "SELECT @@read_only"` = 0 on Local before T+42 (before the GO Local has taken no writes); after read_only=OFF: staff UI login works via the tunnel URL |
-| T+41 | Replay credentials match Local (no secret printed) | VPS: `docker exec airlink-prod-freeradius sed -n 's/^[[:space:]]*login[[:space:]]*=[[:space:]]*//p' /etc/freeradius/mods-enabled/sql_golden_primary` (the user, not secret) and `docker exec airlink-prod-freeradius sed -n 's/^[[:space:]]*password[[:space:]]*=[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' /etc/freeradius/mods-enabled/sql_golden_primary \| tr -d '\n' \| sha256sum`; Local: `sed -n 's/^DB_PASSWORD=//p' /data/golden_billing/.env \| tr -d '"\n' \| sha256sum` | login is `"airlink"` and the two hashes are equal (if the module takes the password from an environment variable, hash that variable the same way); else fix `sql_golden_primary` before T+42 |
-| T+42 | Replay buffered accounting into Local DB | On the VPS: `ha_radmin "set module status sql_golden_primary alive"` (the replay module's target is the reverse-tunnel forward `172.30.0.1:3307`, which is the Local DB) | buffer empty; Local open sessions equal the router's |
+| T+41 | Local database clock is UTC (1.14) | Local: `ha_sql "SELECT @@system_time_zone, NOW(), UTC_TIMESTAMP()"`; VPS: `ha_sql "SELECT NOW()"` | `UTC`, NOW() = UTC_TIMESTAMP(), and equal to the VPS within seconds; else stop: do not switch the router |
 | T+45 | MikroTik RADIUS: Local #1, VPS #2 (1.5 s); DNS `golden-disabled...` to 172.16.17.17; walled garden for both | network admin (or approved REST calls); router export before and after | `/radius monitor` shows Local answering; test login on Local; interim update in Local `radacct`; disconnect from staff UI drops the session; expired page loads |
 | T+50 | OLT VPN keys into Local `.env`; then role primary; start jobs | edit `/data/golden_billing/.env` (`NMS_VPN_CONFIG`, `OPENVPN_USER`, `OPENVPN_PASS`, `OPENVPN_KEY_PASS`); then `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_role_set primary`; `/opt/golden-ha/deploy/ha/role-guard.sh`; jobs: `docker compose --profile jobs up -d` (or `deploy/ship-images.sh --enable-jobs`) | `docker exec airlink-nms-golden ip link show tun0` up; every live OLT pings; scheduler ticks; CPE run OK; `cat $HA_DIR/role` = primary; `SELECT @@read_only` = 0; `docker exec airlink-backend-golden php artisan migrate:status \| grep 2026_12_22_000001` shows "Ran" (moved here from 1.12: Local was read-only until now) |
-| T+55 | Staff switch to `http://172.16.17.17`; VPS fenced, domain to standby page | VPS: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_role_set fenced; /opt/golden-ha/deploy/ha/role-guard.sh` (the guard, which runs every minute, would undo a plain `compose stop`; with the marker `fenced` it stops app, web and the rest, sets `read_only=ON` and keeps RADIUS buffered toward Local; the nginx snippet then serves the standby page) | staff UI works from the LAN; `curl -s https://golden.nepalairlink.com \| grep -i standby`; VPS `ha_sql "SELECT @@read_only"` = 1; `ha_radmin "show module status golden_buffered"` = alive |
+| T+55 | Staff switch to `http://172.16.17.17`; VPS fenced, domain to standby page | VPS: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_role_set fenced; /opt/golden-ha/deploy/ha/role-guard.sh` (the guard, which runs every minute, would undo a plain `compose stop`; with the marker `fenced` it stops app, web and the rest, sets `read_only=ON` (no buffering: 1.10 is not rolled out); the nginx snippet then serves the standby page) | staff UI works from the LAN; `curl -s https://golden.nepalairlink.com \| grep -i standby`; VPS `ha_sql "SELECT @@read_only"` = 1; `ha_radmin "show module status golden_buffered"` = alive |
+| T+56 | Accounting catch-up (the gap since `SINCE`) | VPS (now read-only, so the export is final): `/opt/golden-ha/deploy/ha/acct-catchup.sh --export --since "$SINCE" > /root/gap.sql`; copy it to Local through the reverse tunnel: `ssh -p 2223 golden@127.0.0.1 'cat > /data/backups/golden/gap.sql' < /root/gap.sql` (golden's password); Local: `/opt/golden-ha/deploy/ha/acct-catchup.sh --import /data/backups/golden/gap.sql --dry-run`, then the same without `--dry-run` | the import prints `exported ... ; radacct inserted=N updated=M radpostauth inserted=K` and commits; a second import prints `inserted=0 updated=0 ... inserted=0`; sessions that started during the gap show in the staff UI |
 | T+60 | VPS DB becomes the replica; frozen flag cleared | VPS (marker already `fenced` since T+55): `/opt/golden-ha/deploy/ha/freeze-vps.sh --clear` (removes only the flag; the `#FREEZE ` cron lines stay commented, those jobs now belong to Local), then `/opt/golden-ha/deploy/ha/repl-seed.sh --from-peer` (it sets the VPS marker to `secondary` itself once the replica is current); Golden UI/web already stopped at T+55 | `test ! -e /var/lib/golden-ha/frozen`;  `SHOW SLAVE STATUS`: both threads Yes, lag 0; VPS `@@read_only` = 1; `cat /var/lib/golden-ha/role` = secondary |
 | T+80 | Enable everything | On each server: `sudo bash /opt/golden-ha/deploy/ha/install-ha.sh --site local --enable` (VPS: `--site vps --egress-ip <ip> --pubkey-file <file> --enable`; it refuses while the frozen flag exists and points to `freeze-vps.sh --clear`, T+60). This enables the role guard, agent path, state and replication-monitor timers (and `golden-ha-watch.timer` on the VPS), writes `/etc/cron.d/golden-ha`, comments the old root-crontab ovpn-health line and sets `HA_GUARD_JOBS=1` (the guard now owns `golden-jobs`) and `HA_AGENT_ACTIONS=all` (every HA page action and the peer requests) in ha.env | Settings → High Availability shows Local primary, VPS standby; `systemctl list-timers 'golden-*'`; `systemctl is-enabled golden-ha-agent.path golden-role-guard.timer` = enabled; `grep '^HA_AGENT_ACTIONS=' /etc/golden-ha/ha.env` = all on both; `$HA_DIR/ha-history.log` has no errors; the 1.9 cron checks |
 
@@ -471,7 +490,11 @@ Notes for the table:
 
 - The VPS role guard timer stays enabled through the freeze: with the frozen flag it keeps the database open and app/web
   up, never starts queue/scheduler/nms/golden-jobs and leaves the RADIUS mode alone. From T+55 the marker `fenced` makes it
-  stop everything, set `read_only=ON` and keep RADIUS buffered toward Local.
+  stop everything and set `read_only=ON` (its `radmin` call for buffered mode fails harmlessly while 1.10 is not rolled out).
+- Accounting during the gap: T+5 records `SINCE`, T+56 copies every `radacct`/`radpostauth` row written on the VPS since
+  then into Local (`acct-catchup.sh`: new sessions inserted, shared ones keep the higher counters; idempotent, so it can
+  be run again). After T+55 the VPS database is read-only: if the router ever falls back to the VPS (#2), logins still
+  work but that accounting is not recorded.
 - The VPS agent path and state timer run from 1.6 with the restricted agent (`HA_AGENT_ACTIONS=freeze,unfreeze`): Freeze and
   Unfreeze only, no peer requests, nothing that changes the router. On Local they stay off until T+80. `--enable` (T+80)
   writes `HA_AGENT_ACTIONS=all` on both.
@@ -496,6 +519,9 @@ Notes for the table:
   `systemctl enable --now golden-role-guard.timer`): the guard (marker primary) starts the services.
 
 ### Rollback
+
+Without the 1.10 rollout there is no `golden_buffered` module: skip the `ha_radmin` lines below (they fail harmlessly); the
+VPS database has kept every gap row itself, so nothing needs draining.
 
 Before T+40 (Local has no writes). `sql_golden_primary` stays dead; no module file is edited:
 

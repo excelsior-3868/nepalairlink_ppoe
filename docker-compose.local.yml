@@ -43,7 +43,9 @@ services:
       MARIADB_DATABASE: airlink_golden
       MARIADB_USER: airlink
       MARIADB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      TZ: Asia/Kathmandu
+      # UTC, like the VPS database: FreeRADIUS writes radacct times with FROM_UNIXTIME() in the database's
+      # time zone, and the restored VPS history is in UTC (the other containers may keep Kathmandu).
+      TZ: UTC
     ports:
       - "127.0.0.1:3310:3306"
     volumes:
