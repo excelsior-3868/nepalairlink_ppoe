@@ -82,23 +82,57 @@ test_deploy_up_primary_refuses_full_start_while_db_read_only() {
     assert_contains "$(cat "$TMP/dup.out")" "not started"
   done
 }
-test_deploy_up_frozen_starts_only_the_database() {
-  for r in primary secondary; do
-    for timer in 0 1; do
-      rm -rf "$TMP/ha" "$TMP/order.log"
-      _dup_env vps "$r" "$timer"
-      echo guard_timer_was=enabled > "$HA_DIR/frozen"
-      local rc=0; _dup --jobs || rc=$?
-      assert_eq "$rc" 4 "($r, timer $timer)"
-      assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "($r, timer $timer)"
-      assert_contains "$(_dol)" "up -d --no-deps --no-build golden-mariadb"
-      assert_not_contains "$(_dol)" "guard role="
-      assert_contains "$(cat "$TMP/dup.out")" "frozen: start nothing beyond the database"
-    done
+test_deploy_up_frozen_primary_opens_db_but_starts_nothing_else() {
+  # the DB restart boots read_only=ON: the guard must still run (it opens the DB), then exit 4
+  for timer in 0 1; do
+    rm -rf "$TMP/ha" "$TMP/order.log" "$TMP/db.ro"
+    _dup_env vps primary "$timer"
+    echo guard_timer_was=enabled > "$HA_DIR/frozen"
+    local rc=0; _dup --jobs || rc=$?
+    assert_eq "$rc" 4 "(timer $timer)"
+    assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "(timer $timer)"
+    [ "$(_line 'up -d --no-deps --no-build golden-mariadb')" -lt "$(_line 'guard role=primary')" ]
+    [ "$(_line 'guard role=primary')" -lt "$(_line 'docker-sql: SELECT @@read_only')" ]
+    assert_contains "$(cat "$TMP/dup.out")" "frozen: database open"
   done
+  # the guard could not open it (read_only still 1): an error, not "images only"
+  rm -rf "$TMP/ha" "$TMP/order.log"; _dup_env vps primary; touch "$HA_DIR/frozen"; echo 1 > "$TMP/db.ro"
+  rc=0; _dup || rc=$?
+  assert_eq "$rc" 1
+  assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1
+  # a frozen node that is not primary: the non-primary path (database only, exit 4)
+  rm -rf "$TMP/ha" "$TMP/order.log" "$TMP/db.ro"; _dup_env vps secondary; touch "$HA_DIR/frozen"
+  rc=0; _dup || rc=$?
+  assert_eq "$rc" 4
+  assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1
   # the callers take exit 4 as "images only", not as a failure
   assert_contains "$(grep -n '4)' "$REPO_ROOT/deploy/ci/deploy.sh")" "exit 0"
   assert_contains "$(grep -n '4)' "$REPO_ROOT/deploy/ship-images.sh")" "exit 10"
+}
+test_deploy_up_freeze_starting_during_the_guard_run_is_honoured() {
+  _dup_env vps primary
+  # a freeze lands while the guard runs: the flag is re-checked under the lock, the full start skipped
+  cat > "$TMP/fake-guard" <<'EOT'
+#!/usr/bin/env bash
+echo "guard role=$(cat "$HA_DIR/role")" >> "$TMP/order.log"
+echo guard_timer_was=enabled > "$HA_DIR/frozen"
+EOT
+  local rc=0; _dup --jobs || rc=$?
+  assert_eq "$rc" 4
+  assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1
+  assert_not_contains "$(_dol)" "--remove-orphans"
+}
+test_deploy_up_waits_for_the_role_guard_lock_before_the_full_start() {
+  _dup_env vps primary
+  exec 7>"$HA_DIR/role-guard.lock"; flock -n 7   # a freeze (or guard run) holds it
+  local rc=0; HA_DEPLOY_LOCK_WAIT=0 _dup || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$(cat "$TMP/dup.out")" "lock role-guard busy"
+  assert_not_contains "$(_dol)" "--remove-orphans"
+  exec 7>&-
+  rc=0; HA_DEPLOY_LOCK_WAIT=0 _dup || rc=$?
+  assert_eq "$rc" 0
+  assert_contains "$(_dol)" "up -d --no-build --remove-orphans"
 }
 test_deploy_up_non_primary_starts_only_the_database() {
   for r in standby secondary fenced resyncing; do

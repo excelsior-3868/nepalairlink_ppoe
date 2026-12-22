@@ -4,7 +4,7 @@
 # Usage: freeze-vps.sh --freeze|--unfreeze [--dry-run]
 #   --freeze
 #     1 HA_DIR/frozen flag (the staff UI goes read-only first); its content records the guard timer's state
-#       before the freeze: "guard_timer_was=enabled|disabled"
+#       before the freeze: "guard_timer_was=enabled|disabled|unknown" (unknown is restored as enabled)
 #     2 systemctl disable --now golden-role-guard.timer (with the marker primary it would restart step 3)
 #     3 compose stop queue scheduler nms golden-jobs (nms carries the OLT VPN)
 #     4 the cron lines for ovpn-health, correlate_cpe_serials and sync_ont_optical get a "#FREEZE " prefix:
@@ -50,11 +50,13 @@ CRON_RE='ovpn-health|correlate_cpe_serials|sync_ont_optical'
 MARK='#FREEZE '
 CRONTAB="${HA_CRONTAB:-crontab}"
 CRON_D="${HA_CRON_D_FILE-/etc/cron.d/golden-ha}"
+# A symlinked cron.d entry is edited at its target (the temp + mv must not replace the link).
+if [ -n "$CRON_D" ] && [ -L "$CRON_D" ]; then CRON_D="$(readlink -f "$CRON_D")"; fi
 
 refuse() { sw_status failed 0 "$DIR refused: $*"; exit 1; }
-fail() { # <step> <message>
-  local hint="the VPS is partly frozen: use Unfreeze to revert"
-  [ "$DIR" = unfreeze ] && hint="the VPS stays frozen: retry Unfreeze"
+fail() { # <step> <message> [hint]
+  local hint="${3:-the VPS is partly frozen: use Unfreeze to revert}"
+  [ -z "${3:-}" ] && [ "$DIR" = unfreeze ] && hint="the VPS stays frozen: retry Unfreeze"
   sw_alert crit "$DIR failed at step $1 ($2): $hint"
   sw_status failed "$1" "$DIR failed at step $1: $2; $hint"
   exit 2
@@ -146,11 +148,13 @@ write_flag() {
 # --- preflight ---------------------------------------------------------------------------------------
 [ "$HA_SITE" = vps ] || refuse "HA_SITE=$HA_SITE (VPS only)"
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"
-ha_lock switch || refuse "another switch is running"
+# Lock order as in the switches and the guard: role-guard, then switch.
 if [ "$DIR" = freeze ]; then
-  # A guard run in flight could restart what step 3 stops.
+  # A guard run in flight could restart what step 3 stops; held for the whole freeze, so deploy-up.sh
+  # cannot start the stack between its frozen check and its full start either.
   ha_lock_wait role-guard "${HA_GUARD_LOCK_WAIT:-30}" || refuse "the role guard is busy"
 fi
+ha_lock switch || refuse "another switch is running"
 [ "$(ha_role_get)" = primary ] || refuse "the VPS role is '$(ha_role_get)', not primary"
 if [ "$DIR" = freeze ]; then
   [ -e "$FLAG" ] && refuse "the VPS is already frozen (since $(date -r "$FLAG" '+%F %T %z'))"
@@ -161,8 +165,9 @@ fi
 # --- freeze ------------------------------------------------------------------------------------------
 if [ "$DIR" = freeze ]; then
   sw_status running 1 "freezing the VPS: staff UI read-only"
-  case "$(timer_state)" in enabled|enabled-runtime) guard_was=enabled ;; *) guard_was=disabled ;; esac
-  sw_act write_flag "guard_timer_was=$guard_was" || fail 1 "cannot create $FLAG"
+  # unknown (no answer from systemctl) is restored as enabled, like a missing record
+  case "$(timer_state)" in enabled|enabled-runtime) guard_was=enabled ;; "") guard_was=unknown ;; *) guard_was=disabled ;; esac
+  sw_act write_flag "guard_timer_was=$guard_was" || fail 1 "cannot create $FLAG" "nothing changed"
 
   sw_status running 2 "role guard timer disabled"
   sw_act systemctl disable --now "$TIMER" || fail 2 "systemctl disable --now $TIMER failed"

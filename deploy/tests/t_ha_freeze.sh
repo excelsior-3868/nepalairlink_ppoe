@@ -353,3 +353,58 @@ test_unfreeze_restores_guard_timer_state() {
     assert_eq "$(cat "$TMP/timer.state")" enabled "($content)"
   done
 }
+test_freeze_unknown_timer_state_restored_as_enabled() {
+  _fz_env vps primary
+  : > "$TMP/timer.state"   # systemctl is-enabled answers nothing
+  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
+  assert_eq "$(cat "$HA_DIR/frozen")" "guard_timer_was=unknown"
+  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
+  assert_contains "$(_ol)" "systemctl enable --now golden-role-guard.timer"
+  assert_eq "$(cat "$TMP/timer.state")" enabled
+}
+test_freeze_step1_failure_says_nothing_changed() {
+  _fz_env vps primary
+  printf '#!/usr/bin/env bash\ncase "$*" in *frozen.tmp*) exit 1 ;; esac\nexec /bin/chmod "$@"\n' > "$TMP/bin/chmod"; chmod +x "$TMP/bin/chmod"
+  assert_eq "$(_fz --freeze)" 2
+  [ ! -e "$HA_DIR/frozen" ]
+  assert_contains "$(_status_field message)" "nothing changed"
+  assert_not_contains "$(_status_field message)" "Unfreeze"
+  assert_not_contains "$(_ol)" "systemctl disable"
+  [ -z "$(ls "$HA_DIR" | grep 'frozen.tmp' || true)" ]
+}
+test_freeze_cron_d_symlink_kept() {
+  _fz_env vps primary
+  mkdir -p "$TMP/real"; printf '%s\n' "$_FZ_CROND" > "$TMP/real/golden-ha"
+  ln -s "$TMP/real/golden-ha" "$HA_CRON_D_FILE"
+  assert_eq "$(_fz --freeze)" 0 "$(cat "$TMP/fz.out")"
+  [ -L "$HA_CRON_D_FILE" ] || { echo "    the cron.d symlink was replaced"; return 1; }
+  assert_eq "$(grep -c '^#FREEZE ' "$TMP/real/golden-ha")" 1
+  assert_eq "$(_fz --unfreeze)" 0 "$(cat "$TMP/fz.out")"
+  [ -L "$HA_CRON_D_FILE" ]
+  assert_eq "$(cat "$TMP/real/golden-ha")" "$_FZ_CROND"
+}
+test_freeze_takes_role_guard_lock_before_switch_lock() {
+  _fz_env vps primary
+  # role-guard held: refused on that lock, and the switch lock was never taken meanwhile
+  exec 8>"$HA_DIR/role-guard.lock"; flock -n 8
+  assert_eq "$(_fz --freeze)" 1
+  assert_contains "$(_status_field message)" "role guard is busy"
+  exec 8>&-
+  grep -n 'ha_lock_wait role-guard\|ha_lock switch' "$FREEZE" > "$TMP/locks"
+  [ "$(grep -n 'role-guard' "$TMP/locks" | head -n1 | cut -d: -f1)" -lt "$(grep -n 'switch' "$TMP/locks" | head -n1 | cut -d: -f1)" ]
+}
+test_install_refuses_while_frozen() {
+  _cron_stub "$_OLD"
+  mkdir -p "$HA_INSTALL_ROOT/data/golden_billing/ha"; touch "$HA_INSTALL_ROOT/data/golden_billing/ha/frozen"
+  local rc=0 out
+  out="$(bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site local --enable 2>&1)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "frozen"
+  assert_contains "$out" "nothing changed"
+  [ ! -e "$HA_INSTALL_ROOT/opt" ] && [ ! -e "$HA_INSTALL_ROOT/etc" ] || { echo "    the installer wrote files"; find "$HA_INSTALL_ROOT" | head; return 1; }
+  assert_eq "$(cat "$TMP/crontab.txt")" "$_OLD"
+  # unfrozen it installs
+  rm "$HA_INSTALL_ROOT/data/golden_billing/ha/frozen"
+  bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site local >/dev/null 2>&1
+  [ -x "$HA_INSTALL_ROOT/opt/golden-ha/deploy/ha/freeze-vps.sh" ]
+}

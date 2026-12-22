@@ -406,6 +406,11 @@ ha_main() {
     *) die "--render: cron|agent-path|ha-env|logrotate" ;;
   esac
   _ha_safe_target "$CONF_DIR"        # test context without a staging root dies here, before any change
+  # A frozen VPS (freeze-vps.sh): a re-install rewrites /etc/cron.d/golden-ha (ovpn-health active again)
+  # and the units: refuse before any change.
+  if [ -e "$R$(ha_dir_for_site)/frozen" ]; then
+    die "this node is frozen ($(ha_dir_for_site)/frozen): nothing changed; unfreeze it first (Settings -> High Availability, or freeze-vps.sh --unfreeze), then re-run the installer"
+  fi
   ha_preflight
   # Render once, before any change: dies on bad/missing values (a --pubkey-file may be a pipe: read once).
   if [ "$SITE" = vps ]; then AK_LINE="$(render_authorized_keys)"; fi

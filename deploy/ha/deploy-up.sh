@@ -10,8 +10,11 @@
 #      rest (with --profile jobs when --jobs).
 #      any other role: nothing else is started; role-guard.sh runs once only when golden-role-guard.timer
 #      is enabled (the HA is live on this node), so a not-yet-cut-over node is never touched by the guard.
-#   frozen (HA_DIR/frozen, freeze-vps.sh): like a node that is not primary, whatever the role: only
-#      golden-mariadb is started, no guard run, exit 4.
+#   frozen (HA_DIR/frozen, freeze-vps.sh) primary: the guard still runs (it honours the flag: read_only OFF,
+#      only app and web) and read_only must be 0, but the full `up -d` is skipped: exit 4.
+#   The flag is checked, and the full `up -d` run, under lock "role-guard" (freeze-vps.sh holds it for a
+#   whole freeze), so a freeze can never start between the check and the start. Wait HA_DEPLOY_LOCK_WAIT
+#   (120 s), else exit 1.
 # Exit: 0 stack started (primary); 3 no HA config/role marker here (pre-HA: the caller starts the stack as
 # before); 4 not primary or frozen (database only, the caller must not wait for the app); 1 error.
 set -uo pipefail
@@ -52,13 +55,9 @@ if [ "$DRY" != 1 ]; then
   done
 fi
 
-if [ -e "$HA_DIR/frozen" ]; then
-  ha_log "deploy-up: frozen: start nothing beyond the database (unfreeze first; role '$role')"
-  exit 4
-fi
-
 if [ "$role" = primary ]; then
   ha_log "deploy-up: role primary: role guard, then the rest of the stack"
+  # The guard takes lock role-guard itself: not held here while it runs.
   act "$GUARD" || ha_log "WARN: deploy-up: role guard run failed"
   # The guard skips its run when its lock is busy, so it may not have opened the database: never start
   # the app on a read-only primary.
@@ -70,6 +69,17 @@ if [ "$role" = primary ]; then
       ha_log "deploy-up: the database is not writable (read_only='${ro:-unreadable}') after the role guard run: rest of the stack not started; run role-guard.sh, check SELECT @@read_only = 0, then rerun deploy-up.sh"
       exit 1
     fi
+  fi
+  # From here to the full start under lock role-guard: no freeze (and no guard run) in between.
+  if [ "$DRY" = 1 ]; then
+    echo "+ lock role-guard (wait ${HA_DEPLOY_LOCK_WAIT:-120}s); exit 4 if $HA_DIR/frozen"
+  else
+    ha_lock_wait role-guard "${HA_DEPLOY_LOCK_WAIT:-120}" \
+      || { ha_log "deploy-up: lock role-guard busy for ${HA_DEPLOY_LOCK_WAIT:-120}s (a freeze or switch running?): rest of the stack not started"; exit 1; }
+  fi
+  if [ -e "$HA_DIR/frozen" ]; then
+    ha_log "deploy-up: frozen: database open, app and web left to the guard; nothing else started (unfreeze first)"
+    exit 4
   fi
   profile=(); [ "$JOBS" = 1 ] && profile=(--profile jobs)
   act ha_compose "${profile[@]}" up -d --no-build --remove-orphans || { ha_log "deploy-up: compose up failed"; exit 1; }
