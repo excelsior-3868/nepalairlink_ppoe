@@ -652,6 +652,12 @@ add service=ppp address=169.58.174.21 secret=&lt;vps-secret&gt; \
 <li>All Local-server state on <code>/data</code>.</li>
 <li>reCAPTCHA off on the Local server (no domain, no internet).</li>
 </ul>
+<h3>Plan decisions, adopted on 22 Dec 2026</h3>
+<ul class="tight">
+<li>Tunnel bind addresses <code>172.30.0.1:3307</code> and <code>172.21.0.1:3308</code>; runtime FreeRADIUS mode switch (<code>golden_buffered</code>); replay pause (<code>sql_golden_primary</code>).</li>
+<li>Fencing defaults (<code>read_only=ON</code>, guarded services start only through the role guard); <code>golden_ha</code> schema; MikroTik REST access; standby page through <code>error_page</code>; alert log with an optional webhook.</li>
+<li>Migration steps: <code>deploy/ha/RUNBOOK.md</code>.</li>
+</ul>
 <h3>Deferred</h3>
 <ul class="tight">
 <li>Domain phase: public IP for the Local server (MikroTik NAT of a spare <code>182.93.80.176/29</code> address, preferred, or <code>eno2</code>) and the <code>golden</code> / <code>golden-vps</code> split.</li>

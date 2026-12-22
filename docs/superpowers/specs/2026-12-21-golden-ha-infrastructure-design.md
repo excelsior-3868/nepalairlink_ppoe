@@ -526,6 +526,15 @@ disk** (Golden replica + binlogs + RADIUS logs), and size MariaDB's buffer pool 
 - Fail-back is manual but started from **Settings → High Availability** (with a **Take over now**
   button for planned VPS takeovers); a host agent carries it out, and the VPS is read-only during it.
 
+## Plan decisions: adopted (2026-12-22)
+
+The eight builder decisions listed under "Decisions this plan adds to the spec" in
+`docs/superpowers/plans/2026-12-21-golden-ha-infrastructure.md` are adopted as built: tunnel bind addresses
+(172.30.0.1:3307, 172.21.0.1:3308), the runtime FreeRADIUS mode switch (`golden_buffered`), the replay pause
+(`sql_golden_primary`), fencing defaults (`read_only=ON`, guarded services `restart: "no"`), the `golden_ha`
+schema, MikroTik REST access, the standby page via `error_page`, and the alert log with optional webhook.
+The migration steps are in `deploy/ha/RUNBOOK.md`.
+
 ## Open decisions (owner: user)
 
 None for this phase. Deferred to the domain phase: how the Local server gets its public IP (1:1 NAT

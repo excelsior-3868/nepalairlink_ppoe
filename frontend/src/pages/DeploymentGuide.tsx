@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import {
   Rocket, Server, Lock, Package, Upload, PlayCircle, Check, Copy,
-  AlertTriangle, RotateCcw, Database, ListChecks, HardDrive,
+  AlertTriangle, RotateCcw, Database, ListChecks, HardDrive, ShieldCheck, Network,
 } from 'lucide-react'
 import { PageTitle, GlassCard } from '../components/ui'
 
@@ -133,6 +133,16 @@ nano deploy/ship.env      # set LOCAL_HOST, LOCAL_USER, LOCAL_PORT, LOCAL_DIR`}<
 LOCAL_USER=golden
 LOCAL_PORT=22
 LOCAL_DIR=/data/golden_billing`}</Code>
+        <p className="flex gap-2">
+          <Network size={14} className="shrink-0 mt-0.5 text-slate-400" />
+          <span>
+            <b>Deploying from the VPS (high availability):</b> the Local server connects out to the VPS through a reverse SSH tunnel,
+            so the VPN is not needed. Use these values instead:
+          </span>
+        </p>
+        <Code>{`LOCAL_HOST=127.0.0.1
+LOCAL_PORT=2223`}</Code>
+        <p>The tunnel service <C>golden-link</C> must be running on the Local server. Everything else in this guide stays the same.</p>
       </Section>
 
       <Section n={3} icon={<Lock size={18} />} title="Put the secrets on the Local server (once)">
@@ -230,6 +240,18 @@ docker compose logs -f app`}</Code>
             <b>Firewall:</b> open 80 (or your <C>GOLDEN_WEB_PORT</C>), 1812/udp and 1813/udp on the Local server. Never open 3306.
           </li>
         </ul>
+      </Section>
+
+      <Section icon={<ShieldCheck size={18} />} title="High availability">
+        <p>
+          Golden can run on the Local server with the VPS as automatic secondary. The migration steps, the checks for each step and the failure
+          drills are in <C>deploy/ha/RUNBOOK.md</C>. Server roles, replication lag, takeovers and the switch-back controls are on
+          <b> Settings → High Availability</b>.
+        </p>
+        <p>
+          Before deploying a new version to a server that is part of the HA pair, follow the gate at the top of the runbook:
+          the HA database setup and the role guard must be installed there first, because a new database starts read-only until the role guard allows writes.
+        </p>
       </Section>
     </div>
   )
