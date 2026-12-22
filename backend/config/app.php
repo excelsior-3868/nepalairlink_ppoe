@@ -28,6 +28,11 @@ return [
 
     'env' => env('APP_ENV', 'production'),
 
+    // Baked into the image by deploy/build-push.sh (Dockerfile.prod ARG APP_VERSION / APP_COMMIT);
+    // shown on Settings -> Branding. "dev" for an image built without a version.
+    'version' => env('APP_VERSION', 'dev'),
+    'commit' => env('APP_COMMIT', ''),
+
     /*
     |--------------------------------------------------------------------------
     | Application Debug Mode

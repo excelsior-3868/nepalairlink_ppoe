@@ -45,6 +45,7 @@ Route::get('/portal/expired', \App\Http\Controllers\ExpiredPortalController::cla
 // --- Authenticated ---
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/me', [AuthController::class, 'me']);
+    Route::get('/app-version', \App\Http\Controllers\Api\AppVersionController::class);
     Route::post('/logout', [AuthController::class, 'logout']);
     Route::post('/change-password', [AuthController::class, 'changePassword']);
     Route::get('/dashboard', [DashboardController::class, 'index'])->middleware('permission:dashboard');

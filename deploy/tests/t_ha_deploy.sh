@@ -107,7 +107,6 @@ test_deploy_up_frozen_primary_opens_db_but_starts_nothing_else() {
   assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1
   # the callers take exit 4 as "images only", not as a failure
   assert_contains "$(grep -n '4)' "$REPO_ROOT/deploy/ci/deploy.sh")" "exit 0"
-  assert_contains "$(grep -n '4)' "$REPO_ROOT/deploy/ship-images.sh")" "exit 10"
 }
 test_deploy_up_freeze_starting_during_the_guard_run_is_honoured() {
   _dup_env vps primary
@@ -177,6 +176,7 @@ test_ci_deploy_delegates_to_deploy_up() {
   c="$(cat "$REPO_ROOT/deploy/ci/deploy.sh")"
   assert_contains "$c" 'deploy-up.sh'
   assert_contains "$c" '--expect-dir'
+  assert_contains "$c" 'IMAGE_VERSION:?'      # the version the compose override pulls
   # the old unconditional start is only the pre-HA branch (exit 3)
   assert_contains "$(grep -n 'up -d --no-build --remove-orphans' "$REPO_ROOT/deploy/ci/deploy.sh")" '3) $C up -d'
 }

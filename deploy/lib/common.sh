@@ -75,7 +75,7 @@ preflight() {
 
   _foreign_stack_guard
   local_compose_files >/dev/null \
-    || die "docker-compose.local.yml not found in $INSTALL_DIR (nor a docker-compose.yml of project $LOCAL_PROJECT, as deploy/ship-images.sh leaves it): run install.sh from the cloned repo or the Local compose directory"
+    || die "docker-compose.local.yml not found in $INSTALL_DIR (nor a docker-compose.yml of project $LOCAL_PROJECT, as deploy/sync-local-compose.sh leaves it): run install.sh from the cloned repo or the Local compose directory"
 
   local free_gb
   free_gb="$(df -Pk "$INSTALL_DIR" | awk 'NR==2{printf "%d", $4/1024/1024}')"
@@ -109,7 +109,7 @@ LOCAL_PROJECT="airlink3-golden-local"
 
 # local_compose_files: the Local stack's compose files, one absolute path per line.
 #  - a cloned repo: docker-compose.local.yml;
-#  - a server fed by deploy/ship-images.sh: that file renamed to docker-compose.yml (+ docker-compose.override.yml),
+#  - a server fed by deploy/sync-local-compose.sh: that file renamed to docker-compose.yml (+ docker-compose.override.yml),
 #    accepted only when its top-level name is $LOCAL_PROJECT (the repo's own docker-compose.yml is another stack).
 # Exit 1 when neither is there (the docker-compose.local.yml path is still printed, for dry-run output).
 local_compose_files() {

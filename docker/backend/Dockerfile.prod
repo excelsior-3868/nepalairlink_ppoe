@@ -47,6 +47,12 @@ RUN --mount=type=cache,target=/composer-cache,sharing=locked \
 COPY docker/backend/prod-entrypoint.sh /usr/local/bin/prod-entrypoint.sh
 RUN chmod +x /usr/local/bin/prod-entrypoint.sh
 
+# The version and commit this image was built from (deploy/build-push.sh); config('app.version'). Last, so a
+# new version re-uses every layer above.
+ARG APP_VERSION=dev
+ARG APP_COMMIT=
+ENV APP_VERSION=$APP_VERSION APP_COMMIT=$APP_COMMIT
+
 EXPOSE 9000
 ENTRYPOINT ["prod-entrypoint.sh"]
 CMD ["php-fpm"]

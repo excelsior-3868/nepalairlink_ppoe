@@ -102,7 +102,7 @@ test_only_unknown_step_fails() {
   assert_contains "$out" "restor_db"
 }
 test_preflight_accepts_shipped_local_compose_file() {
-  # ship-images.sh renames docker-compose.local.yml to docker-compose.yml on the Local server
+  # sync-local-compose.sh renames docker-compose.local.yml to docker-compose.yml on the Local server
   _load_common; _ok_preflight_env; DRY_RUN=0; INSTALL_DIR="$TMP"
   printf 'name: airlink3-golden-local\nservices: {}\n' > "$TMP/docker-compose.yml"
   preflight

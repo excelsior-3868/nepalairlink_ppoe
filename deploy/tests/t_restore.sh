@@ -111,7 +111,7 @@ test_restore_marker_left_when_restore_fails() {
   assert_file "$INSTALL_DIR/.restore-in-progress"
 }
 
-# A Local server fed by ship-images.sh has docker-compose.yml (+ override), not docker-compose.local.yml.
+# A Local server fed by sync-local-compose.sh has docker-compose.yml (+ override), not docker-compose.local.yml.
 test_restore_uses_shipped_compose_files() {
   _load_restore; _good_dump
   printf 'name: airlink3-golden-local\nservices: {}\n' > "$INSTALL_DIR/docker-compose.yml"

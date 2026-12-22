@@ -6,8 +6,8 @@ import {
 import { PageTitle, GlassCard } from '../components/ui'
 
 // Static runbook for shipping Golden to the on-prem Local server as Docker
-// images (no source code on the target). Mirrors deploy/ship-images.sh: keep
-// the two in step when either changes.
+// images (no source code on the target). Mirrors deploy/build-push.sh and
+// deploy/sync-local-compose.sh: keep them in step when either changes.
 
 function Code({ children }: { children: string }) {
   const [copied, setCopied] = useState(false)
@@ -58,10 +58,10 @@ const C = ({ children }: { children: ReactNode }) => (
 
 function Flow() {
   const steps = [
-    { icon: <Package size={18} />, title: 'Build', text: 'Images are built on this server from the code.' },
-    { icon: <Lock size={18} />, title: 'VPN', text: 'Connect to the Local server over the VPN.' },
-    { icon: <Upload size={18} />, title: 'Push', text: 'Only changed layers go to a registry on the Local server.' },
-    { icon: <PlayCircle size={18} />, title: 'Run', text: 'The Local server pulls from its own registry and starts.' },
+    { icon: <Package size={18} />, title: 'Build', text: 'Images are built on this server and tagged with a version such as v1.2.0.' },
+    { icon: <Upload size={18} />, title: 'Push', text: 'They go to the registry on this server (127.0.0.1:5000).' },
+    { icon: <Lock size={18} />, title: 'Version', text: 'Set IMAGE_VERSION in the Local server\'s .env.' },
+    { icon: <PlayCircle size={18} />, title: 'Run', text: 'docker compose up -d pulls that version through the tunnel and starts.' },
   ]
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -100,13 +100,13 @@ export default function DeploymentGuide() {
 
       <GlassCard className="space-y-4">
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          The images are built here and pushed to a private registry running on the Local server, through an SSH tunnel over the VPN.
-          Only the layers the Local server doesn't already have are sent. The first deploy sends everything (about 700 MB);
-          after that, a normal code change sends only a few MB. The Local server never builds anything, needs no internet, and only ever receives:
+          The images are built here, tagged with a version (<C>v1.2.0</C>) and pushed to a private registry on this server.
+          The Local server pulls them through the <C>golden-link</C> tunnel (its <C>127.0.0.1:5001</C> is this server's registry),
+          so only the layers it doesn't already have are sent. The Local server never builds anything, needs no internet, and only ever receives:
         </p>
         <Flow />
         <ul className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs text-slate-600 dark:text-slate-400">
-          <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" />Image layers: app, nms, web, freeradius, mariadb, docker-proxy</li>
+          <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" />Image layers: app, nms, web, freeradius, jobs (mariadb and docker-proxy are already there and stay)</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker-compose.yml</C> + <C>docker-compose.override.yml</C> (renamed from <C>.local</C> / <C>.nexus</C>, so plain <C>docker compose</C> works there)</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>docker/mariadb/initdb.local/</C> (first-boot schema)</li>
           <li className="flex gap-2"><HardDrive size={14} className="shrink-0 mt-0.5 text-slate-400" /><C>.env</C> (secrets) and <C>vpn/olt.ovpn</C>, copied once by hand</li>
@@ -124,11 +124,11 @@ export default function DeploymentGuide() {
         </ul>
       </Section>
 
-      <Section n={2} icon={<Server size={18} />} title="Point the script at the Local server (once)">
-        <p>Run this on this server. <C>deploy/ship.env</C> is git-ignored, so the server details never go into the repository.</p>
+      <Section n={2} icon={<Server size={18} />} title="Point the compose sync at the Local server (once)">
+        <p>Run this on this server. <C>deploy/local.env</C> is git-ignored, so the server details never go into the repository.</p>
         <Code>{`cd /home/airlink_golden
-cp deploy/ship.env.example deploy/ship.env
-nano deploy/ship.env      # set LOCAL_HOST, LOCAL_USER, LOCAL_PORT, LOCAL_DIR`}</Code>
+cp deploy/local.env.example deploy/local.env
+nano deploy/local.env      # set LOCAL_HOST, LOCAL_USER, LOCAL_PORT, LOCAL_DIR`}</Code>
         <Code>{`LOCAL_HOST=172.16.17.17
 LOCAL_USER=golden
 LOCAL_PORT=22
@@ -142,7 +142,10 @@ LOCAL_DIR=/data/golden_billing`}</Code>
         </p>
         <Code>{`LOCAL_HOST=127.0.0.1
 LOCAL_PORT=2223`}</Code>
-        <p>The tunnel service <C>golden-link</C> must be running on the Local server. Everything else in this guide stays the same.</p>
+        <p>The tunnel service <C>golden-link</C> must be running on the Local server: it also carries the image pulls.</p>
+        <p>In the Local server's <C>.env</C>, name the registry and the version to run:</p>
+        <Code>{`REGISTRY=127.0.0.1:5001     # this server's registry, through golden-link
+IMAGE_VERSION=v1.2.0`}</Code>
       </Section>
 
       <Section n={3} icon={<Lock size={18} />} title="Put the secrets on the Local server (once)">
@@ -160,27 +163,28 @@ ssh golden-local "chmod 600 /data/golden_billing/.env"`}</Code>
         </Note>
       </Section>
 
-      <Section n={4} icon={<Rocket size={18} />} title="Ship it">
-        <p>Run one command on this server, with the VPN connected:</p>
+      <Section n={4} icon={<Rocket size={18} />} title="Build, push and start a version">
+        <p>On this server, with the change committed and tested, build and push a new version:</p>
         <Code>{`cd /home/airlink_golden
-deploy/ship-images.sh --dry-run     # shows every step and changes nothing
-deploy/ship-images.sh               # build, push changed layers, start, wait until healthy`}</Code>
-        <p>The script runs seven steps:</p>
+deploy/build-push.sh --version v1.2.0 --dry-run    # shows every step and changes nothing
+deploy/build-push.sh --version v1.2.0              # git tag, build, push to 127.0.0.1:5000`}</Code>
         <ol className="list-decimal pl-5 space-y-1">
-          <li>Checks that the Local server can be reached and has Docker.</li>
-          <li>Makes sure the registry container <C>golden-registry</C> is running there, on <C>127.0.0.1:5000</C> only (never exposed to the network). Its data lives in <C>registry/</C>.</li>
-          <li>Builds the images. The tag is the current git commit, for example <C>80c431d314</C>.</li>
-          <li>Opens an SSH tunnel and runs <C>docker push</C>. Layers the registry already has are skipped.</li>
-          <li>Copies the compose files and <C>initdb.local</C>.</li>
-          <li>On the Local server: <C>docker compose pull</C> from its own registry, then <C>up -d --no-build --pull never</C>.</li>
-          <li>Waits for the app to report healthy, then saves the tag to <C>.deployed_tag</C>.</li>
+          <li>Refuses uncommitted changes, and a version that is not higher than the last one (re-pushing the same commit is allowed).</li>
+          <li>Tags the commit in git (<C>v1.2.0</C>), so every version can be traced to its code.</li>
+          <li>Starts the registry container <C>golden-registry</C> here if needed, on <C>127.0.0.1:5000</C> only (data in <C>/var/lib/golden-registry</C>).</li>
+          <li>Builds the images with the version baked in (shown on <b>Settings → Branding</b>) and pushes them. It never touches the Local server.</li>
         </ol>
+        <p>When the compose files changed (or on the first deploy), copy them over:</p>
+        <Code>{`deploy/sync-local-compose.sh --dry-run
+deploy/sync-local-compose.sh`}</Code>
+        <p>Then on the Local server, set the version and start it. Compose pulls the images it doesn't have yet:</p>
+        <Code>{`cd /data/golden_billing
+sed -i 's/^IMAGE_VERSION=.*/IMAGE_VERSION=v1.2.0/' .env
+docker compose up -d                       # before the migration
+# after the migration (HA installed): let the role guard start it
+sudo /opt/golden-ha/deploy/ha/deploy-up.sh --jobs --expect-dir /data/golden_billing`}</Code>
         <Note tone="info">
-          The first deploy is slow because every layer has to cross the VPN once (it was measured at about 100 KB/s). If a push is interrupted,
-          just run the script again: layers that already arrived are not sent again.
-        </Note>
-        <Note tone="info">
-          Commit your changes before shipping. The image tag is the commit hash, so uncommitted changes would ship under a tag that doesn't match what is in git. The script warns when that happens.
+          The first pull is slow because every layer has to cross the link once. If it is interrupted, run it again: layers that already arrived are not sent again.
         </Note>
       </Section>
 
@@ -205,17 +209,16 @@ docker compose up -d --no-build --pull never`}</Code>
       </Section>
 
       <Section n={6} icon={<RotateCcw size={18} />} title="Updates and rollback">
-        <p>To update, commit the change and run <C>deploy/ship-images.sh</C> again. The database volume is kept.</p>
-        <p>To see what is running on the Local server (<C>REGISTRY</C> and <C>TAG</C> are kept in its <C>.env</C>):</p>
+        <p>To update, build and push a new version, then change <C>IMAGE_VERSION</C> on the Local server and start it again. The database volume is kept.</p>
+        <p>To see what is running on the Local server:</p>
         <Code>{`cd /data/golden_billing
-cat .deployed_tag          # git commit that is live
+grep IMAGE_VERSION .env    # version that is live (also on Settings -> Branding)
 docker compose ps
 docker compose logs -f app`}</Code>
         <p>
-          To roll back, use the previous tag. The script prints that tag after every deploy.
-          Every tag stays in the Local registry, so a rollback sends nothing over the VPN:
+          To roll back, set <C>IMAGE_VERSION</C> back to the previous version and start again. Its images are usually still on the
+          Local server, so a rollback sends nothing over the link. <C>git tag -l 'v*'</C> lists the versions.
         </p>
-        <Code>{`deploy/ship-images.sh --tag <previous-tag>`}</Code>
         <p>Remove unused images now and then to free disk space: <C>docker image prune</C> on the Local server.</p>
       </Section>
 
@@ -223,7 +226,7 @@ docker compose logs -f app`}</Code>
         <ul className="list-disc pl-5 space-y-1.5">
           <li>
             <b>Jobs stay off:</b> <C>queue</C> and <C>scheduler</C> act on real routers and billing, so they don't start by default.
-            Start them only at cutover, once the live server has been stopped: <C>deploy/ship-images.sh --enable-jobs</C>.
+            Start them only at cutover, once the live server has been stopped: <C>docker compose --profile jobs up -d</C> (or <C>deploy-up.sh --jobs</C>).
           </li>
           <li>
             <b>One VPN session per certificate:</b> while the live server is up, don't start the NMS OLT tunnel on the Local server

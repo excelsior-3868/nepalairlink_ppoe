@@ -1,19 +1,26 @@
-# Overlay for docker-compose.local.yml: names every built image in the Nexus registry.
-#   CI:     docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml build && ... push
-#   Server: docker compose -f docker-compose.local.yml -f docker-compose.nexus.yml pull && ... up -d
-# REGISTRY (e.g. nexus.local:8082) and TAG are required.
+# Overlay for docker-compose.local.yml: names every built image in the registry, at IMAGE_VERSION.
+#   VPS:   deploy/build-push.sh --version vX.Y.Z   builds these images and pushes them (REGISTRY=127.0.0.1:5000)
+#   Local: becomes docker-compose.override.yml; .env sets REGISTRY=127.0.0.1:5001 (the VPS registry through the
+#          golden-link tunnel) and IMAGE_VERSION; `docker compose up -d` pulls a version it does not have yet.
 services:
   app:
-    image: ${REGISTRY:?set REGISTRY}/golden/app:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/app:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing
   queue:
-    image: ${REGISTRY:?set REGISTRY}/golden/app:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/app:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing
   scheduler:
-    image: ${REGISTRY:?set REGISTRY}/golden/app:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/app:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing
   nms:
-    image: ${REGISTRY:?set REGISTRY}/golden/nms:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/nms:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing
   web:
-    image: ${REGISTRY:?set REGISTRY}/golden/web:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/web:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing
   freeradius:
-    image: ${REGISTRY:?set REGISTRY}/golden/freeradius:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/freeradius:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing
   golden-jobs:
-    image: ${REGISTRY:?set REGISTRY}/golden/jobs:${TAG:-latest}
+    image: ${REGISTRY:?set REGISTRY}/golden/jobs:${IMAGE_VERSION:?set IMAGE_VERSION in .env}
+    pull_policy: missing

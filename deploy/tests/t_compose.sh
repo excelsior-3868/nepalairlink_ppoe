@@ -74,11 +74,6 @@ test_compose_local_mariadb_mounts_ha_cnf() {
   src="$(_mariadb_cnf_source docker-compose.local.yml "")"
   case "$src" in */golden-primary.cnf) ;; *) echo "bad default $src"; return 1;; esac
 }
-test_ship_images_syncs_conf_d() {
-  printf 'LOCAL_HOST=h\nLOCAL_USER=u\n' > "$TMP/ship.env"
-  out="$(SHIP_ENV="$TMP/ship.env" bash "$REPO_ROOT/deploy/ship-images.sh" --dry-run --skip-build 2>&1)"
-  assert_contains "$out" "docker/mariadb/conf.d"
-}
 test_ha_cnf_files_have_required_options() {
   for f in primary replica; do
     c="$(cat "$REPO_ROOT/docker/mariadb/conf.d/golden-$f.cnf")"
@@ -117,76 +112,6 @@ assert c["networks"]["golden_link"]["name"] == "airlink_golden_link", c["network
   grep -q ':172.30.0.2:3306' "$REPO_ROOT/deploy/ha/systemd/golden-link.service"
 }
 
-# --- ship-images.sh step 6 against a fake Local server (ssh runs the remote command locally) ---------
-_ship_fake() { # <role or "none"> [deploy-up present: 1|0]
-  mkdir -p "$TMP/bin" "$TMP/local" "$TMP/ha"
-  printf 'TAG=old\n' > "$TMP/local/.env"
-  printf 'LOCAL_HOST=h\nLOCAL_USER=u\nLOCAL_DIR=%s\nHA_DEPLOY_UP=%s\n' "$TMP/local" "$TMP/deploy-up" > "$TMP/ship.env"
-  cat > "$TMP/bin/ssh" <<'EOT'
-#!/usr/bin/env bash
-# fake ssh: control-socket calls succeed, the remote command (last argument) runs here
-for a in "$@"; do case "$a" in -O) exit 0 ;; esac; done
-echo "ssh-cmd: ${!#}" >> "$TMP/ssh.log"
-exec bash -c "${!#}"
-EOT
-  cat > "$TMP/bin/docker" <<'EOT'
-#!/usr/bin/env bash
-echo "docker $*" >> "$TMP/remote.log"
-case "$*" in "inspect -f {{.State.Health.Status}} airlink-backend-golden") echo healthy ;; esac
-exit 0
-EOT
-  printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/bin/rsync"
-  printf '#!/usr/bin/env bash\necho "sudo $*" >> "$TMP/remote.log"; exec "$@"\n' > "$TMP/bin/sudo"
-  chmod +x "$TMP/bin/ssh" "$TMP/bin/docker" "$TMP/bin/rsync" "$TMP/bin/sudo"
-  if [ "${2:-1}" = 1 ]; then
-    cat > "$TMP/deploy-up" <<EOT
-#!/usr/bin/env bash
-echo "deploy-up \$*" >> "$TMP/remote.log"
-case "$1" in none) exit 3 ;; primary) exit 0 ;; fail) exit 1 ;; *) exit 4 ;; esac
-EOT
-    chmod +x "$TMP/deploy-up"
-  fi
-  export PATH="$TMP/bin:$PATH"
-}
-_ship() { SHIP_ENV="$TMP/ship.env" bash "$REPO_ROOT/deploy/ship-images.sh" --tag t1 "$@" >"$TMP/ship.out" 2>&1; }
-
-test_ship_images_non_primary_starts_database_only() {
-  _ship_fake standby
-  local rc=0; _ship || rc=$?
-  assert_eq "$rc" 0
-  r="$(cat "$TMP/remote.log")"
-  assert_contains "$r" "deploy-up --expect-dir $TMP/local"
-  assert_not_contains "$r" " up -d"                       # only deploy-up (DB + guard) started anything
-  assert_not_contains "$r" "airlink-backend-golden"       # no wait for an app that must stay stopped
-  assert_eq "$(cat "$TMP/local/.deployed_tag")" t1
-  assert_contains "$(cat "$TMP/ship.out")" "not primary"
-}
-test_ship_images_primary_delegates_and_waits_for_health() {
-  _ship_fake primary
-  local rc=0; _ship --enable-jobs || rc=$?
-  assert_eq "$rc" 0
-  r="$(cat "$TMP/remote.log")"
-  assert_contains "$r" "deploy-up --jobs --expect-dir $TMP/local"
-  assert_not_contains "$r" " up -d"
-  assert_contains "$r" "inspect -f {{.State.Health.Status}} airlink-backend-golden"
-  assert_contains "$(cat "$TMP/ship.out")" "Deployed t1"
-}
-test_ship_images_pre_ha_keeps_todays_start() {
-  for v in none absent; do
-    rm -rf "$TMP/local" "$TMP/remote.log" "$TMP/deploy-up"
-    if [ "$v" = none ]; then _ship_fake none 1; else _ship_fake none 0; fi
-    local rc=0; _ship || rc=$?
-    assert_eq "$rc" 0 "($v)"
-    assert_contains "$(cat "$TMP/remote.log")" "docker compose up -d --no-build --pull never --remove-orphans" "($v)"
-  done
-}
-test_ship_images_deploy_up_failure_stops_the_deploy() {
-  _ship_fake fail
-  local rc=0; _ship || rc=$?
-  [ "$rc" -ne 0 ]
-  assert_not_contains "$(cat "$TMP/remote.log")" " up -d"
-  [ ! -e "$TMP/local/.deployed_tag" ]
-}
 # radacct DATETIMEs are written by FreeRADIUS with FROM_UNIXTIME(), i.e. in the database's time zone. The VPS
 # database runs on UTC (no TZ), so Local's must too: else sessions after the cut-over are 5:45 h off the history.
 test_compose_golden_mariadb_runs_on_utc_like_the_vps() {
@@ -197,20 +122,6 @@ test_compose_golden_mariadb_runs_on_utc_like_the_vps() {
         | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["golden-mariadb"].get("environment") or {}).get("TZ",""))')"
   case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    VPS golden-mariadb TZ=$tz"; return 1 ;; esac
 }
-# Before the migration Local is not run by HA: HA_DEPLOY_UP=off in ship.env starts it as before (plain up -d,
-# no sudo, no deploy-up), even though deploy-up.sh is installed there.
-test_ship_images_deploy_up_off_starts_as_before() {
-  _ship_fake primary
-  sed -i 's/^HA_DEPLOY_UP=.*/HA_DEPLOY_UP=off/' "$TMP/ship.env"
-  local rc=0; _ship || rc=$?
-  assert_eq "$rc" 0
-  r="$(cat "$TMP/remote.log")"
-  assert_contains "$r" "docker compose up -d --no-build --pull never --remove-orphans"
-  assert_not_contains "$r" "deploy-up"
-  assert_not_contains "$r" "sudo"
-  assert_contains "$(cat "$TMP/ship.out")" "pre-migration"
-  assert_eq "$(cat "$TMP/local/.deployed_tag")" t1
-}
 # The pre-migration database config for Local: the primary's settings, but writable.
 test_ha_precutover_cnf_is_the_primary_but_writable() {
   local p="$REPO_ROOT/docker/mariadb/conf.d/golden-primary.cnf" c="$REPO_ROOT/docker/mariadb/conf.d/golden-local-precutover.cnf"
@@ -220,4 +131,28 @@ test_ha_precutover_cnf_is_the_primary_but_writable() {
   assert_eq "$(grep -v '^#' "$c" | grep -v read_only)" "$(grep -v '^#' "$p" | grep -v read_only)"
   src="$(_mariadb_cnf_source docker-compose.local.yml golden-local-precutover.cnf)"
   case "$src" in */golden-local-precutover.cnf) ;; *) echo "bad source $src"; return 1;; esac
+}
+# --- versioned images (deploy/build-push.sh -> VPS registry; Local pulls IMAGE_VERSION) ----------------
+_ov() { # <IMAGE_VERSION or empty>: config of local + override as the Local server runs it
+  _dummy_env; printf 'REGISTRY=127.0.0.1:5001\n' >> "$TMP/.env"; [ -z "$1" ] || printf 'IMAGE_VERSION=%s\n' "$1" >> "$TMP/.env"
+  docker compose -f "$COMPOSE" -f "$REPO_ROOT/docker-compose.nexus.yml" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" --profile jobs config --format json
+}
+test_compose_override_images_follow_image_version() {
+  local j; j="$(_ov v1.2.0)"
+  for s in app:app queue:app scheduler:app nms:nms web:web freeradius:freeradius; do
+    assert_eq "$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "${s%%:*}" <<<"$j")" \
+      "127.0.0.1:5001/golden/${s#*:}:v1.2.0" "(${s%%:*})"
+  done
+  assert_eq "$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["services"]["app"].get("pull_policy",""))' <<<"$j")" missing
+}
+test_compose_override_needs_image_version() {
+  if _ov "" >/dev/null 2>&1; then echo "    config succeeded without IMAGE_VERSION"; return 1; fi
+}
+test_compose_app_build_carries_the_version() {
+  local j; j="$(_ov v1.2.0)"
+  for s in app queue scheduler; do
+    assert_eq "$(python3 -I -c 'import json,sys; a=json.load(sys.stdin)["services"][sys.argv[1]]["build"]["args"]; print(a["APP_VERSION"])' "$s" <<<"$j")" v1.2.0 "($s)"
+  done
+  grep -q '^ARG APP_VERSION' "$REPO_ROOT/docker/backend/Dockerfile.prod"
+  grep -q '^ENV APP_VERSION=\$APP_VERSION APP_COMMIT=\$APP_COMMIT' "$REPO_ROOT/docker/backend/Dockerfile.prod"
 }

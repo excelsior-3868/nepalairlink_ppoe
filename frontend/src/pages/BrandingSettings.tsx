@@ -11,6 +11,7 @@ import {
   Loader2,
   Save,
   Router,
+  Tag,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useBranding, BrandingData } from '../lib/branding';
@@ -36,9 +37,12 @@ export default function BrandingSettings() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [appVersion, setAppVersion] = useState<{ version: string; commit: string } | null>(null);
 
   useEffect(() => {
     fetchBrandingSettings();
+    // The running image's version (deploy/build-push.sh). Optional: the page works without it.
+    api.get('/app-version').then((res) => setAppVersion(res.data)).catch(() => setAppVersion(null));
   }, []);
 
   const fetchBrandingSettings = async () => {
@@ -397,6 +401,20 @@ export default function BrandingSettings() {
           </div>
         </form>
       )}
+
+      {/* App version: read-only, from the running image */}
+      <div className="bg-white border border-slate-200/80 rounded-2xl p-6 shadow-xs flex items-center gap-4">
+        <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+          <Tag size={20} />
+        </div>
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">App version</p>
+          <p className="text-lg font-bold text-slate-900 font-mono">{appVersion?.version ?? '-'}</p>
+          {appVersion?.commit && (
+            <p className="text-xs text-slate-500 font-mono truncate">commit {appVersion.commit}</p>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

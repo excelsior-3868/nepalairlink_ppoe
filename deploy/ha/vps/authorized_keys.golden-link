@@ -1,1 +1,1 @@
-from="@SITE_EGRESS_IP@",restrict,port-forwarding,permitlisten="172.30.0.1:3307",permitlisten="127.0.0.1:2223",permitopen="172.30.0.2:3306" @GOLDEN_LINK_PUBKEY@
+from="@SITE_EGRESS_IP@",restrict,port-forwarding,permitlisten="172.30.0.1:3307",permitlisten="127.0.0.1:2223",permitopen="172.30.0.2:3306",permitopen="127.0.0.1:5000" @GOLDEN_LINK_PUBKEY@

@@ -15,7 +15,7 @@ pipeline {
   stages {
     stage('Build') {
       steps {
-        script { env.TAG = sh(returnStdout: true, script: 'git rev-parse --short=10 HEAD').trim() }
+        script { env.IMAGE_VERSION = sh(returnStdout: true, script: 'git rev-parse --short=10 HEAD').trim(); env.APP_COMMIT = env.IMAGE_VERSION }
         sh 'DOCKER_BUILDKIT=1 $COMPOSE build'
       }
     }
@@ -27,7 +27,7 @@ pipeline {
             $COMPOSE push
             # also move :latest
             for i in app nms web freeradius; do
-              docker tag "$REGISTRY/golden/$i:$TAG" "$REGISTRY/golden/$i:latest"
+              docker tag "$REGISTRY/golden/$i:$IMAGE_VERSION" "$REGISTRY/golden/$i:latest"
               docker push "$REGISTRY/golden/$i:latest"
             done
           '''
@@ -41,7 +41,7 @@ pipeline {
           sh '''
             scp -o StrictHostKeyChecking=accept-new docker-compose.local.yml docker-compose.nexus.yml deploy/ci/deploy.sh \
                 $DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/
-            ssh $DEPLOY_USER@$DEPLOY_HOST "cd $DEPLOY_DIR && REGISTRY=$REGISTRY TAG=$TAG bash deploy.sh"
+            ssh $DEPLOY_USER@$DEPLOY_HOST "cd $DEPLOY_DIR && REGISTRY=$REGISTRY IMAGE_VERSION=$IMAGE_VERSION bash deploy.sh"
           '''
         }
       }

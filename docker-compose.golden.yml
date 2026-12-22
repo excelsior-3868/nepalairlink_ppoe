@@ -74,6 +74,9 @@ services:
     build:
       context: .
       dockerfile: docker/backend/Dockerfile.prod
+      args:
+        APP_VERSION: ${IMAGE_VERSION:-dev}   # shown on Settings -> Branding (deploy/build-push.sh sets both)
+        APP_COMMIT: ${APP_COMMIT:-}
     container_name: airlink-backend-golden
     restart: "no"
     environment:
@@ -214,6 +217,9 @@ services:
     build:
       context: .
       dockerfile: docker/backend/Dockerfile.prod
+      args:
+        APP_VERSION: ${IMAGE_VERSION:-dev}   # shown on Settings -> Branding (deploy/build-push.sh sets both)
+        APP_COMMIT: ${APP_COMMIT:-}
     container_name: airlink-queue-golden
     restart: "no"
     environment:
@@ -243,6 +249,9 @@ services:
     build:
       context: .
       dockerfile: docker/backend/Dockerfile.prod
+      args:
+        APP_VERSION: ${IMAGE_VERSION:-dev}   # shown on Settings -> Branding (deploy/build-push.sh sets both)
+        APP_COMMIT: ${APP_COMMIT:-}
     container_name: airlink-scheduler-golden
     restart: "no"
     environment:

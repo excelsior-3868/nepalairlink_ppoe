@@ -2,7 +2,7 @@
 # Start the Golden stack after a deploy without bypassing the role guard. Run as root, from the installed
 # copy (/opt/golden-ha/deploy/ha/deploy-up.sh), AFTER the new images are pulled (Local) or built (VPS).
 #   deploy-up.sh [--jobs] [--expect-dir DIR] [--dry-run]
-# Used by deploy/ship-images.sh and deploy/ci/deploy.sh (Local) and the VPS deploy in the runbook.
+# Used on Local after `IMAGE_VERSION` is changed in .env (runbook 1.12), by deploy/ci/deploy.sh, and by the VPS deploy.
 #   1. golden-mariadb up alone (--no-deps --no-build) and wait until healthy (DEPLOY_DB_WAIT s, 300):
 #      the HA MariaDB config boots read_only=ON, only the role guard opens it.
 #   2. role marker primary: role-guard.sh once (read_only=OFF, guarded services up from the new images),

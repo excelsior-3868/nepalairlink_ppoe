@@ -7,6 +7,7 @@ test_link_unit_has_exact_forwards() {
   grep -qF -- '-R 127.0.0.1:2223:127.0.0.1:22' "$u"
   grep -qF -- '-L ${HA_LINK_BIND}:3308:172.30.0.2:3306' "$u"
   grep -qF 'Environment=HA_LINK_BIND=172.21.0.1' "$u"
+  grep -qF -- '-L 127.0.0.1:5001:127.0.0.1:5000' "$u"     # the VPS image registry (docker compose pull on Local)
   grep -qF 'golden-link@169.58.174.21' "$u"
   grep -qF 'User=golden' "$u"
   grep -qF 'StrictHostKeyChecking=yes' "$u"
@@ -25,7 +26,7 @@ test_sshd_snippet_limits_listen_and_open() {
   s="$HA_SRC_DIR/vps/sshd-golden-link.conf"
   grep -qF 'Match User golden-link' "$s"
   grep -qF 'PermitListen 172.30.0.1:3307 127.0.0.1:2223' "$s"
-  grep -qF 'PermitOpen 172.30.0.2:3306' "$s"
+  grep -qF 'PermitOpen 172.30.0.2:3306 127.0.0.1:5000' "$s"
   grep -qF 'GatewayPorts clientspecified' "$s"
   grep -qF 'ForceCommand /bin/false' "$s"
   grep -qF 'PasswordAuthentication no' "$s"
@@ -66,6 +67,7 @@ test_install_link_vps_renders_authorized_keys() {
   echo 'ssh-ed25519 AAAA k' > "$TMP/k.pub"
   out="$(bash "$INSTALL_HA" --site vps --egress-ip 203.0.113.9 --pubkey-file "$TMP/k.pub" --print-authorized-keys)"
   assert_contains "$out" 'from="203.0.113.9",restrict'
+  assert_contains "$out" 'permitopen="172.30.0.2:3306",permitopen="127.0.0.1:5000"'
   assert_contains "$out" 'ssh-ed25519 AAAA k'
   assert_not_contains "$out" '@'
 }

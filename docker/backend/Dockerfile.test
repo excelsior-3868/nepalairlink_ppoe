@@ -7,5 +7,9 @@ ARG BASE_IMAGE=golden-backend-dev-base
 FROM ${BASE_IMAGE}
 
 WORKDIR /var/www/html
+# Dependencies first, in their own layer: it changes only with composer.json/composer.lock, so a code change
+# rebuilds (and sends to the Local server) just the small code layer below.
+COPY backend/composer.json backend/composer.lock /var/www/html/
+RUN composer install --no-interaction --prefer-dist --no-progress --no-scripts --no-autoloader
 COPY backend/ /var/www/html/
 RUN composer install --no-interaction --prefer-dist --no-progress

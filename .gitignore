@@ -37,6 +37,7 @@ client*.ovpn
 __pycache__/
 *.pyc
 
-# Local-server ship target (deploy/ship-images.sh)
+# Local-server target (deploy/sync-local-compose.sh); ship.env is its old name
+/deploy/local.env
 /deploy/ship.env
 .worktrees/
