@@ -180,31 +180,49 @@ test_mt_radius_order_unreachable() {
 _inst() { bash "$INSTALL_HA" --dry-run "$@" 2>&1; }
 
 test_install_dry_run_lists_all_units_for_site() {
-  out="$(_inst --site local)"
+  out="$(_inst --site local --enable)"
   for u in golden-link golden-role-guard.timer golden-repl-monitor.timer golden-ha-agent.path golden-ha-agent.service \
            golden-ha-state.timer golden-ha-state.service; do
     assert_contains "$out" "$u"
   done
-  assert_contains "$out" "enable --now golden-role-guard.timer"
-  assert_contains "$out" "enable --now golden-repl-monitor.timer"
-  assert_contains "$out" "enable --now golden-ha-agent.path"
-  assert_contains "$out" "enable --now golden-ha-state.timer"
+  assert_contains "$out" "+ systemctl enable --now golden-role-guard.timer"
+  assert_contains "$out" "+ systemctl enable --now golden-repl-monitor.timer"
+  assert_contains "$out" "+ systemctl enable --now golden-ha-agent.path"
+  assert_contains "$out" "+ systemctl enable --now golden-ha-state.timer"
   assert_not_contains "$out" "golden-ha-watch"
   assert_not_contains "$out" "golden-standby"
   assert_not_contains "$out" "nginx"
   assert_contains "$out" "install -d -m 2750 -o root -g www-data /data/golden_billing/ha"
   assert_contains "$out" "install -d -m 2770 -o root -g www-data /data/golden_billing/ha/requests"
-  out="$(_inst --site vps)"
+  out="$(_inst --site vps --enable)"
   for u in golden-link golden-role-guard.timer golden-repl-monitor.timer golden-ha-agent.path golden-ha-state.timer \
            golden-ha-watch.timer golden-ha-watch.service; do
     assert_contains "$out" "$u"
   done
-  assert_contains "$out" "enable --now golden-ha-watch.timer"
+  assert_contains "$out" "+ systemctl enable --now golden-ha-watch.timer"
   assert_contains "$out" "/var/www/golden-standby"
   assert_contains "$out" "nginx-golden-standby.conf"
   assert_not_contains "$out" "reload nginx"
   assert_not_contains "$out" "nginx -s"
   assert_not_contains "$out" "restart nginx"
+}
+test_install_default_enables_nothing() {
+  for site in local vps; do
+    out="$(_inst --site $site)"
+    assert_not_contains "$out" "+ systemctl enable"
+    assert_not_contains "$out" "systemctl start"
+    assert_not_contains "$out" "write_file /etc/cron.d"
+    assert_not_contains "$out" "crontab: comment out"
+    assert_contains "$out" "not enabled without --enable"
+    assert_contains "$out" "/etc/systemd/system/golden-role-guard.timer"   # units are still installed
+  done
+  # staged real run: units and env installed, no cron.d entry, root crontab untouched
+  _cron_stub "$_OLD"
+  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  [ -f "$HA_INSTALL_ROOT/etc/systemd/system/golden-role-guard.timer" ]
+  [ -f "$HA_INSTALL_ROOT/etc/golden-ha/ha.env" ]
+  [ ! -e "$HA_INSTALL_ROOT/etc/cron.d/golden-ha" ]
+  assert_eq "$(cat "$TMP/crontab.txt")" "$_OLD"
 }
 test_install_copies_whole_ha_tree() {
   out="$(_inst --site local)"
@@ -212,7 +230,7 @@ test_install_copies_whole_ha_tree() {
   assert_contains "$out" "cp -a"
 }
 test_install_cron_logrotate_and_ha_dir() {
-  out="$(_inst --site local)"
+  out="$(_inst --site local --enable)"
   assert_contains "$out" "/etc/cron.d/golden-ha"
   assert_contains "$out" "/etc/logrotate.d/golden-freeradius"
   assert_contains "$out" "/etc/logrotate.d/golden-ha"
@@ -377,7 +395,7 @@ _cron_stub() { # content of the fake root crontab
 _OLD='*/2 * * * * /usr/bin/flock -n /var/lock/ovpn_health.lock /usr/bin/timeout 90 /usr/local/sbin/ovpn-health.sh >> /var/log/ovpn_health.log 2>&1'
 test_install_replaces_old_root_crontab_ovpn_line_once() {
   _cron_stub "$(printf '0 3 * * * /usr/local/bin/other.sh\n%s\n5 5 * * * /bin/true' "$_OLD")"
-  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  bash "$INSTALL_HA" --site local --enable >/dev/null 2>&1
   [ "$(grep -c '^[^#].*ovpn-health.sh' "$TMP/crontab.txt")" = 0 ]
   [ "$(grep -c '^# replaced by /etc/cron.d/golden-ha: .*ovpn-health.sh' "$TMP/crontab.txt")" = 1 ]
   grep -q 'other.sh' "$TMP/crontab.txt"; grep -q '/bin/true' "$TMP/crontab.txt"
@@ -388,18 +406,18 @@ test_install_replaces_old_root_crontab_ovpn_line_once() {
 }
 test_install_ovpn_cron_replacement_is_idempotent() {
   _cron_stub "$_OLD"
-  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  bash "$INSTALL_HA" --site local --enable >/dev/null 2>&1
   cp "$TMP/crontab.txt" "$TMP/after1"
-  bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  bash "$INSTALL_HA" --site local --enable >/dev/null 2>&1
   cmp "$TMP/crontab.txt" "$TMP/after1"
   [ "$(grep -c 'replaced by' "$TMP/crontab.txt")" = 1 ]
 }
 test_install_dry_run_lists_the_crontab_replacement() {
-  out="$(_inst --site local)"
+  out="$(_inst --site local --enable)"
   assert_contains "$out" "crontab: comment out the existing root-crontab ovpn-health.sh line"
 }
 test_install_staged_run_never_touches_real_crontab() {
   unset HA_CRONTAB
-  out="$(bash "$INSTALL_HA" --site local 2>&1)"
+  out="$(bash "$INSTALL_HA" --site local --enable 2>&1)"
   assert_contains "$out" "root crontab not touched"
 }

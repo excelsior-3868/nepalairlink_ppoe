@@ -69,7 +69,7 @@ test_install_link_vps_renders_authorized_keys() {
   assert_not_contains "$out" '@'
 }
 test_install_link_local_dry_run() {
-  out="$(bash "$INSTALL_HA" --site local --dry-run 2>&1)"
+  out="$(bash "$INSTALL_HA" --site local --dry-run --enable 2>&1)"
   assert_contains "$out" "172.21.0.0/16"
   assert_contains "$out" "172.21.0.1"
   assert_contains "$out" "3308"

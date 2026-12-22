@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Golden HA installer. Dispatches over component functions; later tasks add more.
-#   install-ha.sh --site local|vps [--dry-run]
+#   install-ha.sh --site local|vps [--dry-run] [--enable]
+#     Default: installs files, units, env and logrotate ONLY. Nothing is enabled or started, no /etc/cron.d
+#     entry is written, the old root-crontab ovpn-health line is kept. --enable also does exactly those
+#     (systemctl enable --now, cron.d, crontab retirement): the cut-over step.
 #     VPS also needs: --egress-ip IP --pubkey-file FILE   (placeholders are printed in --dry-run)
 #     Local optional: --key-file FILE --known-hosts-file FILE
 #   --print-authorized-keys   print the rendered authorized_keys line and exit
@@ -49,7 +52,7 @@ run() {
   "$@"
 }
 
-SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0
+SITE=""; EGRESS_IP=""; PUBKEY_FILE=""; KEY_FILE=""; KNOWN_HOSTS_FILE=""; PRINT_AK=0; ENABLE=0
 # HA_INSTALL_ROOT stages the whole install under another directory (tests, rehearsals): every file path
 # below gets that prefix, and commands with system-wide effect (systemctl, ufw, useradd, chown, chgrp,
 # sshd) are skipped. Empty (default) = the real system. The tests always set it to a $TMP directory.
@@ -68,7 +71,7 @@ ha_paths
 RENDER=""
 
 ha_usage() {
-  echo "Usage: install-ha.sh --site local|vps [--dry-run] [--egress-ip IP --pubkey-file FILE]" \
+  echo "Usage: install-ha.sh --site local|vps [--dry-run] [--enable] [--egress-ip IP --pubkey-file FILE]" \
        "[--key-file FILE] [--known-hosts-file FILE] [--print-authorized-keys] [--render WHAT]" >&2
 }
 
@@ -76,6 +79,7 @@ ha_parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --dry-run) DRY_RUN=1 ;;
+      --enable) ENABLE=1 ;;
       --print-authorized-keys) PRINT_AK=1 ;;
       --site|--egress-ip|--pubkey-file|--key-file|--known-hosts-file|--render)
         [ $# -ge 2 ] || die "$1 needs a value"
@@ -139,7 +143,7 @@ install_link_local() {
   fi
   run ufw allow from 172.21.0.0/16 to 172.21.0.1 port 3308 proto tcp
   run systemctl daemon-reload
-  run systemctl enable --now golden-link
+  ha_enable golden-link
 }
 
 install_link_vps() {
@@ -178,7 +182,7 @@ install_repl_monitor() {
   run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.service" $UNIT_DIR/golden-repl-monitor.service
   run install -m 644 "$HA_HERE/systemd/golden-repl-monitor.timer" $UNIT_DIR/golden-repl-monitor.timer
   run systemctl daemon-reload
-  run systemctl enable --now golden-repl-monitor.timer
+  ha_enable golden-repl-monitor.timer
 }
 
 # ---- HA state dir, env file, units, cron, logrotate, standby page ----------------------------------
@@ -267,6 +271,13 @@ render_logrotate() {
   printf '%s\n' "${t//@HA_DIR@/$(ha_dir_for_site)}"
 }
 
+# ha_enable <unit>...: systemctl enable --now, only with --enable. The default install enables nothing.
+ha_enable() {
+  if [ "$ENABLE" = 1 ]; then run systemctl enable --now "$@"
+  elif [ "$DRY_RUN" = 1 ]; then echo "+ (not enabled without --enable) systemctl enable --now $*"
+  else log "not enabling $* (pass --enable at cut-over)"; fi
+}
+
 # install_unit <file> [enable]: copy a unit; "enable" also enables and starts it.
 install_unit() {
   run install -m 644 "$HA_HERE/systemd/$1" "$UNIT_DIR/$1"
@@ -317,21 +328,27 @@ install_ha_core() {
   render_agent_path | write_file "$UNIT_DIR/golden-ha-agent.path" 644
   install_unit golden-ha-state.service
   install_unit golden-ha-state.timer
-  render_cron | write_file "$R/etc/cron.d/golden-ha" 644
-  retire_old_ovpn_cron
+  if [ "$ENABLE" = 1 ]; then
+    render_cron | write_file "$R/etc/cron.d/golden-ha" 644
+    retire_old_ovpn_cron
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "+ (not without --enable) write /etc/cron.d/golden-ha; comment out the root-crontab ovpn-health.sh line"
+  else
+    log "cron.d entry and crontab retirement skipped (pass --enable at cut-over)"
+  fi
   run install -m 644 "$HA_HERE/logrotate/golden-freeradius" "$R/etc/logrotate.d/golden-freeradius"
   render_logrotate | write_file "$R/etc/logrotate.d/golden-ha" 644
   run systemctl daemon-reload
-  run systemctl enable --now golden-role-guard.timer
-  run systemctl enable --now golden-ha-agent.path
-  run systemctl enable --now golden-ha-state.timer
+  ha_enable golden-role-guard.timer
+  ha_enable golden-ha-agent.path
+  ha_enable golden-ha-state.timer
 }
 
 install_watch_vps() {
   install_unit golden-ha-watch.service
   install_unit golden-ha-watch.timer
   run systemctl daemon-reload
-  run systemctl enable --now golden-ha-watch.timer
+  ha_enable golden-ha-watch.timer
 }
 
 # The standby page and the nginx snippet. nginx itself is never touched: reload it by hand (runbook).

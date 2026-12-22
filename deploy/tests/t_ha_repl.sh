@@ -167,9 +167,9 @@ test_monitor_silent_when_not_a_replica() {
 }
 test_install_registers_repl_monitor_units() {
   for s in local vps; do
-    out="$(bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site $s --dry-run 2>&1)"
+    out="$(bash "$REPO_ROOT/deploy/ha/install-ha.sh" --site $s --dry-run --enable 2>&1)"
     assert_contains "$out" "/etc/systemd/system/golden-repl-monitor.timer"
-    assert_contains "$out" "enable --now golden-repl-monitor.timer"
+    assert_contains "$out" "+ systemctl enable --now golden-repl-monitor.timer"
   done
   u="$REPO_ROOT/deploy/ha/systemd"
   grep -qF 'ExecStart=/opt/golden-ha/deploy/ha/repl-monitor.sh' "$u/golden-repl-monitor.service"
