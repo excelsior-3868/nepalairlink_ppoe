@@ -415,6 +415,27 @@ docker exec airlink-mariadb-golden sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWO
 
 Check: `UTC` and the two times equal; the same `SELECT NOW()` on the VPS database agrees within seconds.
 
+### 1.15 Pre-migration mode: ship new versions to Local before the cut-over
+
+Until the cut-over Local is not run by the role guard (its marker is unset, its timers off), so the HA database config
+(read-only until the guard opens it) and `deploy-up.sh` (run with `sudo -n`) would leave Local unusable after a ship.
+Pre-migration mode keeps the pre-HA behaviour:
+
+- Local `.env`: `GOLDEN_DB_CNF=golden-local-precutover.cnf` (golden-primary.cnf, but `read_only=OFF`). A default
+  re-install keeps it; `install-ha.sh --site local --enable` switches it to `golden-primary.cnf`.
+- VPS `deploy/ship.env`: `HA_DEPLOY_UP=off`: `deploy/ship-images.sh` then starts Local with a plain
+  `docker compose up -d` (no jobs profile: queue and scheduler stay off; `NMS_VPN_CONFIG` stays empty).
+
+```bash
+deploy/ship-images.sh --dry-run && deploy/ship-images.sh      # VPS, from /home/airlink_golden
+```
+
+Check: the ship prints `pre-migration: HA_DEPLOY_UP=off` and `Deployed <tag>`; on Local `SELECT @@read_only` = 0, the
+app answers, `docker ps` shows no queue or scheduler. Note the shipped compose file sets `restart: "no"` on app, nms and
+web (the guard owns them after the cut-over): after a Local reboot in this mode start them with `docker compose up -d`.
+
+Leaving the mode is part of T+20 (below).
+
 ## Phase 2: rehearsal (1-2 nights before)
 
 Against the Local server only; the VPS database is untouched.
@@ -475,7 +496,7 @@ in your shell on each server first.
 | T+0 | Freeze | On the VPS: press **Freeze VPS** on Settings → High Availability (confirm `FREEZE VPS` + 2FA; the restricted agent from 1.6 carries it out). It sets the frozen flag (staff UI read-only, nginx blocks the staff API), stops queue/scheduler/nms/golden-jobs and comments the ovpn-health, correlate_cpe_serials and sync_ont_optical cron lines (`#FREEZE `). The role guard timer stays enabled: the guard honours the flag (database open, app and web up, the four services never started, RADIUS mode left alone), so a VPS reboot during the freeze brings the read-only UI back. CLI fallback: `/opt/golden-ha/deploy/ha/freeze-vps.sh --freeze` (it refreshes the HA state at once, so the page and the frozen screen follow). It does not touch RADIUS (that is T+5, a separate manual step). | HA page shows Frozen; no Golden jobs: `docker ps` shows no queue/scheduler/nms; `docker exec airlink-nms-golden ip link show tun0` fails or the container is stopped; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l \| grep -c '^#FREEZE '` = 3 on the VPS today (correlate_cpe_serials, sync_ont_optical, ovpn-health) |
 | T+5 | Note the catch-up start (no RADIUS change) | VPS, just before T+10: `ha_sql "SELECT NOW()"` and write it down as `SINCE` (database clock, UTC). RADIUS is not touched: the shared server keeps writing Golden accounting into the VPS database until the switch; T+56 carries it over | `SINCE` recorded; test login OK |
 | T+10 | Consistent dump + NAS list | `/home/airlink_golden/deploy/export-golden-state.sh /tmp/golden-export`; copy through the tunnel with `rsync` to Local | `sha256sum -c MANIFEST.txt` on Local |
-| T+20 | Restore on Local; NAS list into Local RADIUS | Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-golden.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-golden.conf` (`172.16.17.1`, `virtual_server = golden`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
+| T+20 | Restore on Local; NAS list into Local RADIUS | Leave pre-migration mode (1.15) first: Local `.env` `GOLDEN_DB_CNF=golden-primary.cnf`, then `docker compose up -d --no-deps golden-mariadb` (boots read-only; root restores regardless); VPS `deploy/ship.env`: delete `HA_DEPLOY_UP=off`. Then Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-golden.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-golden.conf` (`172.16.17.1`, `virtual_server = golden`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
 | T+35 | Start Local without jobs | `docker compose up -d app web freeradius` by hand (no `--profile jobs`; the role guard is still off, so it does not start services) | app container healthy; `docker exec airlink-backend-golden php artisan migrate:status` shows nothing pending; row counts equal to the VPS |
 | T+40 | **Go / no-go** | record the decision in the change log. After GO only, make Local writable: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_sql "SET GLOBAL read_only=OFF"` | decision recorded; `ha_sql "SELECT @@read_only"` = 0 on Local before T+42 (before the GO Local has taken no writes); after read_only=OFF: staff UI login works via the tunnel URL |
 | T+41 | Local database clock is UTC (1.14) | Local: `ha_sql "SELECT @@system_time_zone, NOW(), UTC_TIMESTAMP()"`; VPS: `ha_sql "SELECT NOW()"` | `UTC`, NOW() = UTC_TIMESTAMP(), and equal to the VPS within seconds; else stop: do not switch the router |

@@ -197,3 +197,27 @@ test_compose_golden_mariadb_runs_on_utc_like_the_vps() {
         | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["golden-mariadb"].get("environment") or {}).get("TZ",""))')"
   case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    VPS golden-mariadb TZ=$tz"; return 1 ;; esac
 }
+# Before the migration Local is not run by HA: HA_DEPLOY_UP=off in ship.env starts it as before (plain up -d,
+# no sudo, no deploy-up), even though deploy-up.sh is installed there.
+test_ship_images_deploy_up_off_starts_as_before() {
+  _ship_fake primary
+  sed -i 's/^HA_DEPLOY_UP=.*/HA_DEPLOY_UP=off/' "$TMP/ship.env"
+  local rc=0; _ship || rc=$?
+  assert_eq "$rc" 0
+  r="$(cat "$TMP/remote.log")"
+  assert_contains "$r" "docker compose up -d --no-build --pull never --remove-orphans"
+  assert_not_contains "$r" "deploy-up"
+  assert_not_contains "$r" "sudo"
+  assert_contains "$(cat "$TMP/ship.out")" "pre-migration"
+  assert_eq "$(cat "$TMP/local/.deployed_tag")" t1
+}
+# The pre-migration database config for Local: the primary's settings, but writable.
+test_ha_precutover_cnf_is_the_primary_but_writable() {
+  local p="$REPO_ROOT/docker/mariadb/conf.d/golden-primary.cnf" c="$REPO_ROOT/docker/mariadb/conf.d/golden-local-precutover.cnf"
+  assert_file "$c"
+  assert_contains "$(cat "$c")" "read_only=OFF"
+  assert_not_contains "$(cat "$c")" "read_only=ON"
+  assert_eq "$(grep -v '^#' "$c" | grep -v read_only)" "$(grep -v '^#' "$p" | grep -v read_only)"
+  src="$(_mariadb_cnf_source docker-compose.local.yml golden-local-precutover.cnf)"
+  case "$src" in */golden-local-precutover.cnf) ;; *) echo "bad source $src"; return 1;; esac
+}

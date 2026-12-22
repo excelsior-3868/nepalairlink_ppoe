@@ -388,7 +388,17 @@ install_ha_dir() {
   local cenv="${HA_COMPOSE_ENV:-$R${cdir:-$INSTALL_DIR}/.env}"
   [ -z "$R" ] || run install -d -m 755 "$(dirname "$cenv")"
   set_env_var "$cenv" HA_DIR "$dir"
-  set_env_var "$cenv" GOLDEN_DB_CNF "$(db_cnf_for_site)"
+  # Pre-migration mode (runbook 1.15): Local keeps the writable golden-local-precutover.cnf until --enable (cut-over).
+  local cnf; cnf="$(db_cnf_for_site)"
+  if [ "$SITE" = local ] && [ "$ENABLE" != 1 ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      echo "+ note: an existing GOLDEN_DB_CNF=golden-local-precutover.cnf (pre-migration mode) is kept; --enable switches it to $cnf"
+    elif [ -r "$cenv" ] && grep -qx 'GOLDEN_DB_CNF=golden-local-precutover.cnf' "$cenv"; then
+      log "keeping GOLDEN_DB_CNF=golden-local-precutover.cnf (pre-migration mode; --enable switches it to $cnf)"
+      cnf=golden-local-precutover.cnf
+    fi
+  fi
+  set_env_var "$cenv" GOLDEN_DB_CNF "$cnf"
 }
 
 install_ha_core() {

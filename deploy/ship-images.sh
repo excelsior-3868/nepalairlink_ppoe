@@ -121,7 +121,9 @@ done
 # Once the HA tooling is installed on the Local server, its deploy-up.sh starts the stack: database first,
 # then the role guard decides (a node that is not primary, or is frozen, gets only its database; exit 4). Without it
 # (pre-HA, exit 3) the stack starts as before. Runs as root (sudo -n for a non-root LOCAL_USER).
+# Before the migration Local is not run by HA: HA_DEPLOY_UP=off in ship.env starts it as before (runbook 1.15).
 HA_UP="${HA_DEPLOY_UP:-/opt/golden-ha/deploy/ha/deploy-up.sh}"
+if [ "$HA_UP" = off ]; then echo "pre-migration: HA_DEPLOY_UP=off, starting the Local stack as before (no deploy-up.sh)"; HA_UP=""; fi
 rc=0
 rsh "set -e; cd '$LOCAL_DIR'
   [ -f .env ] || { echo 'No .env in $LOCAL_DIR: copy it there first (see the Deployment Guide)' >&2; exit 1; }
@@ -132,7 +134,7 @@ rsh "set -e; cd '$LOCAL_DIR'
   printf 'REGISTRY=%s\\nTAG=%s\\n' '$REMOTE_REG' '$TAG' >> .env
   docker compose $PROFILE pull -q ${SERVICES[*]}
   up=3
-  if [ -e '$HA_UP' ]; then
+  if [ -n '$HA_UP' ] && [ -e '$HA_UP' ]; then
     S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n'
     up=0; \$S '$HA_UP' $UPFLAGS --expect-dir '$LOCAL_DIR' || up=\$?
   fi

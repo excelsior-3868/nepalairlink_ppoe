@@ -1,0 +1,14 @@
+# Golden HA: Local BEFORE the migration (pre-migration mode). golden-primary.cnf but writable: Local is not
+# run by the role guard yet, so nothing would open a read-only database. Local's .env selects it with
+# GOLDEN_DB_CNF=golden-local-precutover.cnf until the cut-over (runbook 1.15, T+20), which switches to golden-primary.cnf.
+[mysqld]
+server_id=10
+read_only=OFF
+log_bin=golden-bin
+binlog_format=ROW
+gtid_strict_mode=ON
+sync_binlog=1
+binlog_expire_logs_seconds=604800
+log_slave_updates=ON
+replicate_do_db=airlink_golden
+slave_compressed_protocol=1

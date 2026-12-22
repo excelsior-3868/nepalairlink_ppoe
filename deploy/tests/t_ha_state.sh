@@ -621,3 +621,16 @@ test_install_site_container_defaults() {
   assert_eq "$(grep '^DB_CONTAINER=' "$E")" "DB_CONTAINER=custom-db"
   assert_eq "$(stat -c %a "$E")" 600
 }
+# Pre-migration mode (runbook 1.15): a default re-install on Local keeps GOLDEN_DB_CNF=golden-local-precutover.cnf
+# (writable); --enable (the cut-over) switches it to golden-primary.cnf. The VPS is never set to it.
+test_install_keeps_local_precutover_cnf_until_enable() {
+  local r; r="$(_staged_install local)"
+  sed -i 's/^GOLDEN_DB_CNF=.*/GOLDEN_DB_CNF=golden-local-precutover.cnf/' "$r$REPO_ROOT/.env"
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site local >/dev/null 2>&1
+  assert_eq "$(grep '^GOLDEN_DB_CNF=' "$r$REPO_ROOT/.env")" "GOLDEN_DB_CNF=golden-local-precutover.cnf"
+  assert_contains "$(_inst --site local)" "golden-local-precutover.cnf"
+  local k; for k in MT_URL=https://192.0.2.1 MT_USER=u MT_PASS=p MT_PINNED_KEY=sha256//x; do
+    sed -i "s|^${k%%=*}=.*|$k|" "$r/etc/golden-ha/ha.env"; done
+  HA_INSTALL_ROOT="$r" bash "$INSTALL_HA" --site local --enable >"$TMP/en.out" 2>&1 || { cat "$TMP/en.out"; return 1; }
+  assert_eq "$(grep '^GOLDEN_DB_CNF=' "$r$REPO_ROOT/.env")" "GOLDEN_DB_CNF=golden-primary.cnf"
+}
