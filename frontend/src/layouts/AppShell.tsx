@@ -96,6 +96,7 @@ const NAV: NavItem[] = [
       { to: '/permissions', label: 'Permissions', roles: ['admin'], icon: ShieldCheck, color: 'text-rose-600' },
       { to: '/logs', label: 'Login Logs', roles: ['admin'], icon: ShieldCheck, color: 'text-pink-500' },
       { to: '/settings/deployment', label: 'Deployment Guide', roles: ['admin'], icon: Rocket, color: 'text-sky-500' },
+      { to: '/settings/high-availability', label: 'High Availability', roles: ['admin'], icon: ShieldCheck, color: 'text-teal-500' },
     ]
   }
 ]

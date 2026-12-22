@@ -33,6 +33,7 @@ import PppoeCustomers from './pages/PppoeCustomers'
 import BrandingSettings from './pages/BrandingSettings'
 import SecuritySettings from './pages/SecuritySettings'
 import DeploymentGuide from './pages/DeploymentGuide'
+import HighAvailability from './pages/HighAvailability'
 import PppoeSalesSummary from './pages/PppoeSalesSummary'
 import PppoeCommissionSummary from './pages/PppoeCommissionSummary'
 import Monitoring from './pages/Monitoring'
@@ -149,6 +150,7 @@ export default function App() {
         <Route path="/settings/api-tokens" element={<Guard perm="manage_api_tokens" roles={['admin', 'reseller', 'seller']}><ApiTokens /></Guard>} />
         <Route path="/settings/seasons" element={<Guard perm="view_settings" roles={['admin']}><SeasonDuration /></Guard>} />
         <Route path="/settings/deployment" element={<Guard perm="view_settings" roles={['admin']}><DeploymentGuide /></Guard>} />
+        <Route path="/settings/high-availability" element={<Guard perm="manage_high_availability" roles={['admin']}><HighAvailability /></Guard>} />
 
         {/* NMS Network Management System */}
         <Route path="/nms" element={<Navigate to="/nms/devices" replace />} />

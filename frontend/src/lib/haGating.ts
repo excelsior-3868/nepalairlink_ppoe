@@ -1,0 +1,43 @@
+// Pure gating rules for Settings -> High Availability. Each returns null when the
+// action is allowed, or the first failing reason. Kept free of React so they can be tested alone.
+
+export interface HaOrphan { name: string; reviewed_by: string | null }
+
+export interface HaState {
+  site: 'local' | 'vps'
+  role: string
+  peer_role: string
+  primary: 'local' | 'vps' | 'unknown'
+  since: string | null
+  replication: { lag_s: number | null; io?: string; sql?: string } | null
+  tunnel_up: boolean
+  mikrotik: { reachable: boolean; radius_order: string[] }
+  last_takeover: { at: string; reason: string } | null
+  orphans: HaOrphan[]
+  generated_at: string
+}
+
+export const PHRASE_SWITCH_TO_LOCAL = 'SWITCH TO LOCAL'
+export const PHRASE_TAKE_OVER = 'TAKE OVER'
+
+export function switchToLocalBlocker(s: HaState): string | null {
+  if (s.site !== 'vps' || s.role !== 'primary') return 'The VPS is not the primary'
+  if (s.peer_role !== 'standby') return 'The Local server is not a standby'
+  if (s.replication?.lag_s !== 0) return 'Replication is not caught up'
+  if (!s.tunnel_up) return 'The tunnel is down'
+  if (!s.mikrotik.reachable) return 'The MikroTik is not reachable'
+  if (!s.orphans.every((o) => o.reviewed_by)) return 'Review saved writes first'
+  return null
+}
+
+export function takeOverBlocker(s: HaState): string | null {
+  if (s.site !== 'local' || s.role !== 'primary') return 'The Local server is not the primary'
+  if (s.peer_role !== 'secondary') return 'The VPS is not a secondary'
+  if (s.replication?.lag_s !== 0) return 'The VPS replica is not caught up'
+  return null
+}
+
+/** Confirm is allowed only on an exact phrase and a 6-digit authenticator code. */
+export function confirmReady(input: string, phrase: string, code: string): boolean {
+  return input === phrase && /^\d{6}$/.test(code)
+}
