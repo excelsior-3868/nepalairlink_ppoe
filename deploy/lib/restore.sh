@@ -65,10 +65,9 @@ restore_db() {
   rm -f "$marker"
 
   # If the app is already up (re-run / forced restore) bring the schema up to this repo's version.
-  if [ -n "$(docker compose -f "$INSTALL_DIR/docker-compose.local.yml" --project-directory "$INSTALL_DIR" \
-        --env-file "$INSTALL_DIR/.env" ps --status running -q app 2>/dev/null)" ]; then
-    docker compose -f "$INSTALL_DIR/docker-compose.local.yml" --project-directory "$INSTALL_DIR" \
-      --env-file "$INSTALL_DIR/.env" exec -T app php artisan migrate --force
+  # compose (stack.sh): docker-compose.local.yml in a clone, docker-compose.yml (+ override) on a shipped server.
+  if [ -n "$(compose ps --status running -q app 2>/dev/null)" ]; then
+    compose exec -T app php artisan migrate --force
   fi
   log "restore complete"
 }

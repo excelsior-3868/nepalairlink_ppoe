@@ -101,3 +101,20 @@ test_only_unknown_step_fails() {
   out="$(bash "$REPO_ROOT/deploy/install.sh" --dry-run --only restor_db 2>&1)" && return 1
   assert_contains "$out" "restor_db"
 }
+test_preflight_accepts_shipped_local_compose_file() {
+  # ship-images.sh renames docker-compose.local.yml to docker-compose.yml on the Local server
+  _load_common; _ok_preflight_env; DRY_RUN=0; INSTALL_DIR="$TMP"
+  printf 'name: airlink3-golden-local\nservices: {}\n' > "$TMP/docker-compose.yml"
+  preflight
+  assert_eq "$(local_compose_files)" "$TMP/docker-compose.yml"
+  echo 'services: {}' > "$TMP/docker-compose.override.yml"
+  assert_eq "$(local_compose_args)" "-f $TMP/docker-compose.yml -f $TMP/docker-compose.override.yml"
+}
+test_preflight_rejects_foreign_docker_compose_yml() {
+  # the repo's own docker-compose.yml (or any other stack's) is not the Local stack
+  _load_common; _ok_preflight_env; DRY_RUN=0; INSTALL_DIR="$TMP"
+  printf 'name: airlink3\nservices: {}\n' > "$TMP/docker-compose.yml"
+  out="$( (preflight) 2>&1 )" && return 1; assert_contains "$out" "docker-compose.local.yml"
+  rc=0; local_compose_files >/dev/null || rc=$?
+  assert_eq "$rc" 1
+}

@@ -3,7 +3,11 @@
 COMPOSE_PROJECT="airlink3-golden-local"
 RADIUS_VOLUME="${COMPOSE_PROJECT}_radius_shared"
 
-compose() { docker compose -f "$INSTALL_DIR/docker-compose.local.yml" --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" "$@"; }
+compose() {
+  local f a=()
+  while IFS= read -r f; do a+=(-f "$f"); done < <(local_compose_files || true)
+  docker compose "${a[@]}" --project-directory "$INSTALL_DIR" --env-file "$INSTALL_DIR/.env" "$@"
+}
 
 place_vpn() {
   if [ -z "$VPN_FILE" ]; then
@@ -60,7 +64,7 @@ place_radius_clients() {
 # the app's first-boot migrations touch the schema.
 db_up() {
   if [ "$DRY_RUN" = 1 ]; then
-    echo "+ docker compose -f $INSTALL_DIR/docker-compose.local.yml --env-file $INSTALL_DIR/.env up -d golden-mariadb"
+    echo "+ docker compose $(local_compose_args) --env-file $INSTALL_DIR/.env up -d golden-mariadb"
     echo "+ wait for airlink-mariadb-golden healthy (300s)"
     return 0
   fi
@@ -78,7 +82,7 @@ stack_up() {
   local profile=()
   [ "$ENABLE_JOBS" = 1 ] && profile=(--profile jobs)
   if [ "$DRY_RUN" = 1 ]; then
-    echo "+ docker compose -f $INSTALL_DIR/docker-compose.local.yml --env-file $INSTALL_DIR/.env ${profile[*]} up -d --build"
+    echo "+ docker compose $(local_compose_args) --env-file $INSTALL_DIR/.env ${profile[*]} up -d --build"
     return 0
   fi
   compose "${profile[@]}" up -d --build

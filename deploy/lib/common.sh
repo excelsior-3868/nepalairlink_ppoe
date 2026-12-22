@@ -74,8 +74,8 @@ preflight() {
   esac
 
   _foreign_stack_guard
-  [ -f "$INSTALL_DIR/docker-compose.local.yml" ] \
-    || die "docker-compose.local.yml not found in $INSTALL_DIR: run install.sh from the cloned repo"
+  local_compose_files >/dev/null \
+    || die "docker-compose.local.yml not found in $INSTALL_DIR (nor a docker-compose.yml of project $LOCAL_PROJECT, as deploy/ship-images.sh leaves it): run install.sh from the cloned repo or the Local compose directory"
 
   local free_gb
   free_gb="$(df -Pk "$INSTALL_DIR" | awk 'NR==2{printf "%d", $4/1024/1024}')"
@@ -106,6 +106,30 @@ write_file() {
 }
 
 LOCAL_PROJECT="airlink3-golden-local"
+
+# local_compose_files: the Local stack's compose files, one absolute path per line.
+#  - a cloned repo: docker-compose.local.yml;
+#  - a server fed by deploy/ship-images.sh: that file renamed to docker-compose.yml (+ docker-compose.override.yml),
+#    accepted only when its top-level name is $LOCAL_PROJECT (the repo's own docker-compose.yml is another stack).
+# Exit 1 when neither is there (the docker-compose.local.yml path is still printed, for dry-run output).
+local_compose_files() {
+  if [ -f "$INSTALL_DIR/docker-compose.local.yml" ]; then echo "$INSTALL_DIR/docker-compose.local.yml"; return 0; fi
+  local f="$INSTALL_DIR/docker-compose.yml"
+  if [ -f "$f" ] && grep -Eq "^name:[[:space:]]*['\"]?$LOCAL_PROJECT['\"]?[[:space:]]*(#.*)?$" "$f"; then
+    echo "$f"
+    [ -f "$INSTALL_DIR/docker-compose.override.yml" ] && echo "$INSTALL_DIR/docker-compose.override.yml"
+    return 0
+  fi
+  echo "$INSTALL_DIR/docker-compose.local.yml"
+  return 1
+}
+
+# local_compose_args: "-f FILE" pairs for local_compose_files, as one line (paths have no spaces here).
+local_compose_args() {
+  local f out=""
+  while IFS= read -r f; do out="$out -f $f"; done < <(local_compose_files || true)
+  echo "${out# }"
+}
 
 _own_stack_running() {
   command -v docker >/dev/null 2>&1 || return 1

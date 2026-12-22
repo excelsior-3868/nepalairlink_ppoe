@@ -110,3 +110,18 @@ test_restore_marker_left_when_restore_fails() {
   ( restore_db ) >/dev/null 2>&1 && return 1
   assert_file "$INSTALL_DIR/.restore-in-progress"
 }
+
+# A Local server fed by ship-images.sh has docker-compose.yml (+ override), not docker-compose.local.yml.
+test_restore_uses_shipped_compose_files() {
+  _load_restore; _good_dump
+  printf 'name: airlink3-golden-local\nservices: {}\n' > "$INSTALL_DIR/docker-compose.yml"
+  echo 'services: {}' > "$INSTALL_DIR/docker-compose.override.yml"
+  FORCE_RESTORE=1 FAKE_APP_RUNNING=1 restore_db
+  l="$(cat "$TMP/docker.log")"
+  assert_contains "$l" "compose -f $INSTALL_DIR/docker-compose.yml -f $INSTALL_DIR/docker-compose.override.yml --project-directory $INSTALL_DIR --env-file $INSTALL_DIR/.env ps --status running -q app"
+  assert_contains "$l" "-f $INSTALL_DIR/docker-compose.override.yml --project-directory $INSTALL_DIR --env-file $INSTALL_DIR/.env exec -T app php artisan migrate --force"
+  # a clone's docker-compose.local.yml still wins
+  : > "$TMP/docker.log"; echo 'name: airlink3-golden-local' > "$INSTALL_DIR/docker-compose.local.yml"
+  FORCE_RESTORE=1 FAKE_APP_RUNNING=1 restore_db
+  assert_contains "$(cat "$TMP/docker.log")" "compose -f $INSTALL_DIR/docker-compose.local.yml --project-directory"
+}
