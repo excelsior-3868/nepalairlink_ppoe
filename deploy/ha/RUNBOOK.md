@@ -430,7 +430,7 @@ pre-HA behaviour:
   stays empty), not with `deploy-up.sh`.
 
 ```bash
-deploy/build-push.sh --version vX.Y.Z           # VPS, from /home/airlink_golden (git tag, build, push)
+./build-push.sh                                 # VPS, from /home/airlink_golden: asks Patch/Minor/Major, tags, builds, pushes
 deploy/sync-local-compose.sh                    # VPS: only when the compose files or DB config changed
 # Local, in /data/golden_billing: IMAGE_VERSION=vX.Y.Z in .env, then
 docker compose up -d                            # pulls the new version through golden-link (127.0.0.1:5001)

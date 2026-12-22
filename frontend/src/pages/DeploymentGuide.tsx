@@ -166,10 +166,11 @@ ssh golden-local "chmod 600 /data/golden_billing/.env"`}</Code>
       <Section n={4} icon={<Rocket size={18} />} title="Build, push and start a version">
         <p>On this server, with the change committed and tested, build and push a new version:</p>
         <Code>{`cd /home/airlink_golden
-deploy/build-push.sh --version v1.2.0 --dry-run    # shows every step and changes nothing
-deploy/build-push.sh --version v1.2.0              # git tag, build, push to 127.0.0.1:5000`}</Code>
+./build-push.sh --dry-run    # asks the version, shows every step, changes nothing
+./build-push.sh              # asks: first v1.0.1, then 1) Patch 2) Minor (feature) 3) Major; tags, builds, pushes`}</Code>
+        <p>Scripts can skip the questions with <C>--version v1.2.0</C>.</p>
         <ol className="list-decimal pl-5 space-y-1">
-          <li>Refuses uncommitted changes, and a version that is not higher than the last one (re-pushing the same commit is allowed).</li>
+          <li>Refuses uncommitted changes. Asks the version: the first is v1.0.1; after that choose Patch (bug fix), Minor (new feature) or Major, and it works out the next number.</li>
           <li>Tags the commit in git (<C>v1.2.0</C>), so every version can be traced to its code.</li>
           <li>Starts the registry container <C>golden-registry</C> here if needed, on <C>127.0.0.1:5000</C> only (data in <C>/var/lib/golden-registry</C>).</li>
           <li>Builds the images with the version baked in (shown on <b>Settings → Branding</b>) and pushes them. It never touches the Local server.</li>

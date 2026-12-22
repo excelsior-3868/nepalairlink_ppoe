@@ -60,3 +60,42 @@ test_build_push_starts_the_vps_registry_when_missing() {
   assert_contains "$out" "/var/lib/golden-registry"
   assert_not_contains "$out" "0.0.0.0:5000"
 }
+# Interactive: no --version asks. First release proposes v1.0.1; later ones ask patch / minor (feature) / major.
+_bpi() { printf "$1" | BUILD_PUSH_ROOT="$TMP/repo" bash "$BP" --dry-run 2>&1; }
+_bp_next_commit() { echo "$RANDOM" >> "$TMP/repo/f"; git -C "$TMP/repo" commit -qam next; }
+test_build_push_asks_and_starts_at_v1_0_1() {
+  _bp_repo >/dev/null
+  out="$(_bpi 'y\n')" || { echo "$out"; return 1; }
+  assert_contains "$out" "+ git tag -a v1.0.1"
+  assert_contains "$out" "docker push 127.0.0.1:5000/golden/app:v1.0.1"
+}
+test_build_push_asks_patch_minor_or_major() {
+  _bp_repo v1.0.1 >/dev/null; _bp_next_commit
+  out="$(_bpi '1\ny\n')" || { echo "$out"; return 1; }
+  assert_contains "$out" "Patch"; assert_contains "$out" "Minor"; assert_contains "$out" "Major"
+  assert_contains "$out" "+ git tag -a v1.0.2"
+  out="$(_bpi '2\ny\n')"; assert_contains "$out" "+ git tag -a v1.1.0"
+  out="$(_bpi '3\ny\n')"; assert_contains "$out" "+ git tag -a v2.0.0"
+}
+test_build_push_interactive_can_be_cancelled() {
+  _bp_repo v1.0.1 >/dev/null; _bp_next_commit
+  out="$(_bpi '1\nn\n')" && { echo "succeeded: $out"; return 1; }
+  assert_not_contains "$out" "git tag -a"
+  out="$(_bpi '9\n')" && { echo "bad choice accepted"; return 1; }
+  assert_not_contains "$out" "git tag -a"
+}
+test_build_push_interactive_offers_a_re_push_of_a_tagged_commit() {
+  _bp_repo v1.0.1 >/dev/null
+  out="$(_bpi 'y\n')" || { echo "$out"; return 1; }
+  assert_contains "$out" "already tagged"
+  assert_contains "$out" "docker push 127.0.0.1:5000/golden/app:v1.0.1"
+}
+test_build_push_runs_from_the_repo_root_link() {
+  [ "$(readlink "$REPO_ROOT/build-push.sh")" = deploy/build-push.sh ]
+}
+test_build_push_refuses_uncommitted_changes_before_asking() {
+  _bp_repo v1.0.1 >/dev/null; _bp_next_commit; echo dirty >> "$TMP/repo/f"
+  out="$(_bpi '1\ny\n')" && { echo "succeeded"; return 1; }
+  assert_contains "$out" "uncommitted"
+  assert_not_contains "$out" "Patch"
+}
