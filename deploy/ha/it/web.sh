@@ -22,7 +22,7 @@ SECRET=itest-secret
 PORTAL_HOST=golden-disabled.nepalairlink.com
 
 cleanup() {
-  docker rm -f -v "$PHP" "$WEB" "$WEB2" "$SB" "$NMS" >/dev/null 2>&1 || true
+  docker rm -f -v "$PHP" "$WEB" "$WEB2" "$SB" "$NMS" "ha-itest-$RUN_ID-web-nonms" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -168,6 +168,40 @@ hasnt "$(c x "http://$WEB/api/pppoe/customers")" "VPS frozen" "both flags: not t
 rm -f "$W/ha/maintenance"
 rm -f "$W/ha/frozen"
 for p in "${ALLOWED[@]}" "${BLOCKED[@]}"; do reaches "$p"; done
+
+echo "== nms upstream resolved per request (variable proxy_pass)"
+T="$(docker exec "$WEB" nginx -T 2>&1)"
+has "$T" 'resolver 127.0.0.11 valid=10s ipv6=off;' "resolver rendered"
+has "$T" 'proxy_pass $nms_upstream;' "variable nms upstream"
+eq "$(c x "http://$WEB/api/nms/olts")" 'REQUEST_URI=/api/nms/olts' "nms path forwarded as is"
+eq "$(c x "http://$WEB/api/nms/olts/3/onus?page=2&q=a%20b")" 'REQUEST_URI=/api/nms/olts/3/onus?page=2&q=a%20b' "nms path + query forwarded as is"
+eq "$(c x "http://$WEB/api/nms")" 'REQUEST_URI=/api/nms' "nms bare prefix forwarded"
+echo "-- web started while no nms container exists"
+docker rm -f -v "$NMS" >/dev/null
+WEB3="ha-itest-$RUN_ID-web-nonms"
+docker run -d --name "$WEB3" --network "$NET" -e PORTAL_SECRET="$SECRET" -v "$W/ha:/ha:ro" "$WEB_IMAGE" >/dev/null
+wait_web "$WEB3"
+eq "$(docker inspect -f '{{.State.Running}}' "$WEB3")" true "web runs without nms"
+eq "$(code x "http://$WEB3/")" 200 "no nms: / served"
+eq "$(code x "http://$WEB3/some/spa/route")" 200 "no nms: SPA route served"
+has "$(c x "http://$WEB3/api/me")" 'REQUEST_URI=/api/me' "no nms: /api still reaches app"
+NC="$(code x "http://$WEB3/api/nms/olts")"
+case "$NC" in 502|503) echo "ok   no nms, unfrozen: /api/nms -> $NC";; *) fail "no nms: /api/nms -> [$NC], expected 502/503";; esac
+touch "$W/ha/frozen"
+eq "$(c x "http://$WEB3/api/nms/olts")" "$FROZEN_MSG" "no nms, frozen: /api/nms frozen JSON"
+eq "$(code x "http://$WEB3/api/ha/state")" 200 "no nms, frozen: /api/ha reaches app"
+rm -f "$W/ha/frozen"
+echo "-- nms comes back: served again without restarting web"
+docker run -d --name "$NMS" --network "$NET" --network-alias nms --entrypoint nginx -v "$W/nms:/n:ro" "$WEB_IMAGE" \
+  -c /n/nginx.conf -g 'daemon off;' >/dev/null
+ok=0
+for i in $(seq 1 20); do
+  [ "$(c x "http://$WEB3/api/nms/olts")" = 'REQUEST_URI=/api/nms/olts' ] && { ok=1; break; }
+  sleep 1
+done
+[ "$ok" = 1 ] || fail "nms back: /api/nms not served again within 20 s"
+echo "ok   nms back: /api/nms served again (no web restart)"
+docker rm -f -v "$WEB3" >/dev/null
 
 echo "== standby snippet: JSON 502 for /api, HTML for pages"
 mkdir -p "$W/sb/www"; echo STANDBY-PAGE > "$W/sb/www/index.html"

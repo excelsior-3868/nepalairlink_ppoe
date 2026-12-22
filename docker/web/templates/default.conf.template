@@ -49,7 +49,12 @@ server {
         default_type application/json;
         # return with a body is not intercepted by error_page 503 (the maintenance page).
         if ($ha_frozen_block) { return 503 '{"message":"VPS frozen for migration"}'; }
-        proxy_pass http://nms:8080;
+        # Resolved per request (Docker DNS), not at startup: the web container must start while nms is
+        # stopped (a frozen VPS, a deploy); then this answers 502. No URI part in the variable, so the
+        # request URI is passed exactly as with a literal `proxy_pass http://nms:8080;`.
+        resolver 127.0.0.11 valid=10s ipv6=off;
+        set $nms_upstream http://nms:8080;
+        proxy_pass $nms_upstream;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
