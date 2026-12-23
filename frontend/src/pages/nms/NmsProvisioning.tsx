@@ -8,6 +8,8 @@ import {
 import { nmsApi, errMsg, Olt, OltProfile, Ont } from '../../lib/nmsApi'
 import { useAuth } from '../../lib/auth'
 import { ChecksStep, History, Nav, SN_RE, StepHead, WizardShell, toOltSerial } from '../../components/nms/Wizard'
+import { VlanGemFields, useServicePorts } from '../../components/nms/VlanGemFields'
+import { gemFor } from '../../lib/vlanGem'
 import { CustomSelect } from '../../components/ui'
 import { Card, ErrorBox, Field, Loading, PageTitle, inputCls } from '../../components/nms/NmsUi'
 
@@ -384,6 +386,7 @@ function NewServiceStep({
   onNext: () => void
 }) {
   const currentOlt = olts.find((o) => o.id === f.oltId)
+  const servicePorts = useServicePorts(f.oltId)
   const profilesQuery = useQuery({
     queryKey: ['profiles', f.oltId],
     queryFn: async () => (await nmsApi.get<OltProfile[]>(`/olts/${f.oltId}/profiles`)).data,
@@ -439,31 +442,7 @@ function NewServiceStep({
       />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Service VLAN ID">
-              <input
-                value={f.vlan}
-                readOnly
-                disabled
-                className={`${inputCls} bg-slate-100 dark:bg-slate-800/60 cursor-not-allowed font-semibold text-slate-700 dark:text-slate-200`}
-                placeholder="Configured from OLT Device"
-              />
-              <span className="text-[11px] text-muted-foreground mt-0.5 block">Auto-loaded from OLT Device Details (view-only)</span>
-            </Field>
-
-            <Field label="GEM Port Index">
-              <input
-                value={f.gem}
-                readOnly
-                disabled
-                className={`${inputCls} bg-slate-100 dark:bg-slate-800/60 cursor-not-allowed font-semibold text-slate-700 dark:text-slate-200`}
-                placeholder="Configured from OLT Device"
-              />
-              <span className="text-[11px] text-muted-foreground mt-0.5 block">
-                Auto-loaded for {f.untagged ? 'Untagged' : 'Tagged'} Mode (from OLT Device Details)
-              </span>
-            </Field>
-          </div>
+          <VlanGemFields olt={currentOlt} vlan={f.vlan} gem={f.gem} untagged={f.untagged} onChange={set} />
 
           {defaultsMissing && (
             <div className="rounded-xl border border-red-300 bg-red-50 dark:bg-red-950/30 dark:border-red-900 p-3 text-xs sm:text-sm text-red-700 dark:text-red-300">
@@ -515,8 +494,7 @@ function NewServiceStep({
                   name="tag_mode"
                   checked={!f.untagged}
                   onChange={() => {
-                    const taggedGem = currentOlt?.gem_port ?? 1
-                    set({ untagged: false, gem: String(taggedGem), ...modeProfiles(currentOlt, false) })
+                    set({ untagged: false, gem: gemFor(currentOlt, servicePorts, f.vlan, false), ...modeProfiles(currentOlt, false) })
                   }}
                   className="mr-2 accent-primary"
                 />
@@ -536,8 +514,7 @@ function NewServiceStep({
                   name="tag_mode"
                   checked={f.untagged}
                   onChange={() => {
-                    const untaggedGem = currentOlt?.gem_port_untagged ?? currentOlt?.gem_port ?? 1
-                    set({ untagged: true, gem: String(untaggedGem), ...modeProfiles(currentOlt, true) })
+                    set({ untagged: true, gem: gemFor(currentOlt, servicePorts, f.vlan, true), ...modeProfiles(currentOlt, true) })
                   }}
                   className="mr-2 accent-primary"
                 />
@@ -863,6 +840,7 @@ function ExistingServiceStep({
   onNext: () => void
 }) {
   const currentOlt = olts.find((o) => o.id === f.oltId)
+  const servicePorts = useServicePorts(f.oltId)
   const profilesQuery = useQuery({
     queryKey: ['profiles', f.oltId],
     queryFn: async () => (await nmsApi.get<OltProfile[]>(`/olts/${f.oltId}/profiles`)).data,
@@ -888,31 +866,7 @@ function ExistingServiceStep({
       />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Service VLAN ID">
-              <input
-                value={f.vlan}
-                readOnly
-                disabled
-                className={`${inputCls} bg-slate-100 dark:bg-slate-800/60 cursor-not-allowed font-semibold text-slate-700 dark:text-slate-200`}
-                placeholder="100"
-              />
-              <span className="text-[11px] text-muted-foreground mt-0.5 block">Auto-loaded from OLT Device Details (view-only)</span>
-            </Field>
-
-            <Field label="GEM Port Index">
-              <input
-                value={f.gem}
-                readOnly
-                disabled
-                className={`${inputCls} bg-slate-100 dark:bg-slate-800/60 cursor-not-allowed font-semibold text-slate-700 dark:text-slate-200`}
-                placeholder="1"
-              />
-              <span className="text-[11px] text-muted-foreground mt-0.5 block">
-                Auto-loaded for {f.untagged ? 'Untagged' : 'Tagged'} Mode (from OLT Device Details)
-              </span>
-            </Field>
-          </div>
+          <VlanGemFields olt={currentOlt} vlan={f.vlan} gem={f.gem} untagged={f.untagged} onChange={set} />
 
           <Field label="Uplink Port (Optional Pre-Check)">
             <input
@@ -956,8 +910,7 @@ function ExistingServiceStep({
                   name="existing_tag_mode"
                   checked={!f.untagged}
                   onChange={() => {
-                    const taggedGem = currentOlt?.gem_port ?? 1
-                    set({ untagged: false, gem: String(taggedGem) })
+                    set({ untagged: false, gem: gemFor(currentOlt, servicePorts, f.vlan, false) })
                   }}
                   className="mr-2 accent-primary"
                 />
@@ -976,8 +929,7 @@ function ExistingServiceStep({
                   name="existing_tag_mode"
                   checked={f.untagged}
                   onChange={() => {
-                    const untaggedGem = currentOlt?.gem_port_untagged ?? currentOlt?.gem_port ?? 1
-                    set({ untagged: true, gem: String(untaggedGem) })
+                    set({ untagged: true, gem: gemFor(currentOlt, servicePorts, f.vlan, true) })
                   }}
                   className="mr-2 accent-primary"
                 />
