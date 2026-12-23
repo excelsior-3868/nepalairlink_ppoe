@@ -15,7 +15,7 @@ supplies them. Examples (no secrets): `allinone.stack.env.example`, `allinone.ra
 
 FreeRADIUS also needs `TENANT_DB_NAME`, `TENANT_DB_USER`, `TENANT_DB_PASS`, and (first run only) `TENANT_DOCKER_SUBNET`
 and `TENANT_DOCKER_SECRET`. Several tenants on one FreeRADIUS: `RADIUS_TENANTS=a,b` with `TENANT_A_*`, `TENANT_B_*`
-(see `docker/freeradius/render-tenants.sh`). A missing required setting stops startup and names the variable.
+(see `docker/freeradius/render-tenants.sh`; per-tenant names are `TENANT_<ID>_DB_HOST`, `_DB_NAME`, `_DB_USER`, `_DB_PASS`, `_CLIENTS_CONF_NAME`). A missing required setting stops startup and names the variable.
 
 Names that stay fixed on purpose: database names (`airlink_golden`...), the `gol_` client prefix, existing volume names,
 and the compose service key `allinone-mariadb` (a service key cannot come from `.env`; see the Golden migration note

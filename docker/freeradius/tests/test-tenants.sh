@@ -39,9 +39,9 @@ echo "INSERT INTO radcheck (username,attribute,op,value) VALUES ('alice','Cleart
 
 radius_env=(-e RADIUS_TENANTS=alpha,beta
   -e TENANT_ALPHA_DB_HOST=$P-db-alpha -e TENANT_ALPHA_DB_NAME=airlink_alpha -e TENANT_ALPHA_DB_USER=airlink -e TENANT_ALPHA_DB_PASS=dbpass-alpha
-  -e TENANT_ALPHA_CLIENTS_FILE=clients-alpha.conf -e TENANT_ALPHA_DOCKER_SUBNET=$NAS_A/32 -e TENANT_ALPHA_DOCKER_SECRET=$SECRET
+  -e TENANT_ALPHA_CLIENTS_CONF_NAME=clients-alpha.conf -e TENANT_ALPHA_DOCKER_SUBNET=$NAS_A/32 -e TENANT_ALPHA_DOCKER_SECRET=$SECRET
   -e TENANT_BETA_DB_HOST=$P-db-beta -e TENANT_BETA_DB_NAME=airlink_beta -e TENANT_BETA_DB_USER=airlink -e TENANT_BETA_DB_PASS=dbpass-beta
-  -e TENANT_BETA_CLIENTS_FILE=clients-beta.conf -e TENANT_BETA_DOCKER_SUBNET=$NAS_B/32 -e TENANT_BETA_DOCKER_SECRET=$SECRET)
+  -e TENANT_BETA_CLIENTS_CONF_NAME=clients-beta.conf -e TENANT_BETA_DOCKER_SUBNET=$NAS_B/32 -e TENANT_BETA_DOCKER_SECRET=$SECRET)
 start_radius() { docker run -d --name "$1" --network $NET ${2:+--ip $2} -v $VOL:/var/lib/airlink-radius "${radius_env[@]}" "$IMG" >/dev/null; }
 wait_radius() { for i in $(seq 1 30); do docker exec "$1" pgrep -x freeradius >/dev/null 2>&1 && sleep 2 && docker exec "$1" pgrep -x freeradius >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 

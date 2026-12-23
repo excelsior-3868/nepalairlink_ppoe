@@ -11,7 +11,7 @@
 #
 # Settings for tenant <id> (upper-cased in the variable name, e.g. TENANT_ALLINONE_DB_HOST):
 #   required:  TENANT_<ID>_DB_HOST  TENANT_<ID>_DB_NAME  TENANT_<ID>_DB_USER
-#              TENANT_<ID>_DB_PASS  TENANT_<ID>_CLIENTS_FILE
+#              TENANT_<ID>_DB_PASS  TENANT_<ID>_CLIENTS_CONF_NAME
 #   required only when the clients file has to be seeded (first run):
 #              TENANT_<ID>_DOCKER_SUBNET  TENANT_<ID>_DOCKER_SECRET
 #   optional:  TENANT_<ID>_SQL_MODULE (default sql_<id>)  TENANT_<ID>_DOCKER_CLIENT (default <id>_docker)
@@ -85,8 +85,8 @@ for t in "${TENANTS[@]}"; do
   for f in DB_HOST DB_NAME DB_USER DB_PASS; do
     [ -n "$(get "$t" "$f")" ] || errors+=("tenant '$t': required setting $(needed_name "$t" "$f") is not set")
   done
-  cf="$(get "$t" CLIENTS_FILE RADIUS_CLIENTS_CONF_NAME)"
-  if [ -z "$cf" ]; then errors+=("tenant '$t': required setting $(needed_name "$t" CLIENTS_FILE RADIUS_CLIENTS_CONF_NAME) is not set")
+  cf="$(get "$t" CLIENTS_CONF_NAME RADIUS_CLIENTS_CONF_NAME)"
+  if [ -z "$cf" ]; then errors+=("tenant '$t': required setting $(needed_name "$t" CLIENTS_CONF_NAME RADIUS_CLIENTS_CONF_NAME) is not set")
   else
     [[ "$cf" =~ ^[A-Za-z0-9._-]+\.conf$ ]] && [ "$cf" != clients.conf ] || errors+=("tenant '$t': clients file '$cf' must be a plain *.conf file name other than clients.conf")
   fi
@@ -94,13 +94,13 @@ done
 # Two tenants must never share a clients file (they would write each other's NAS list).
 declare -A cf_owner=()
 for t in "${TENANTS[@]}"; do
-  cf="$(get "$t" CLIENTS_FILE RADIUS_CLIENTS_CONF_NAME)"; [ -n "$cf" ] || continue
+  cf="$(get "$t" CLIENTS_CONF_NAME RADIUS_CLIENTS_CONF_NAME)"; [ -n "$cf" ] || continue
   [ -z "${cf_owner[$cf]:-}" ] || errors+=("tenants '${cf_owner[$cf]}' and '$t' use the same clients file '$cf'")
   cf_owner[$cf]="$t"
 done
 # Seeding needs subnet + secret, but only when the clients file is missing.
 for t in "${TENANTS[@]}"; do
-  cf="$(get "$t" CLIENTS_FILE RADIUS_CLIENTS_CONF_NAME)"; [ -n "$cf" ] || continue
+  cf="$(get "$t" CLIENTS_CONF_NAME RADIUS_CLIENTS_CONF_NAME)"; [ -n "$cf" ] || continue
   if [ ! -f "${SHARED_DIR}/${cf}" ]; then
     for f in DOCKER_SUBNET DOCKER_SECRET; do
       [ -n "$(get "$t" "$f")" ] || errors+=("tenant '$t': ${SHARED_DIR}/${cf} does not exist yet, so $(needed_name "$t" "$f") is required to seed it")
@@ -130,7 +130,7 @@ for t in "${TENANTS[@]}"; do
   RT_DB_NAME="$(fr_quote "$(get "$t" DB_NAME)" "tenant '$t' DB name")"; export RT_DB_NAME
   RT_DB_USER="$(fr_quote "$(get "$t" DB_USER)" "tenant '$t' DB user")"; export RT_DB_USER
   RT_DB_PASS="$(fr_quote "$(get "$t" DB_PASS)" "tenant '$t' DB password")"; export RT_DB_PASS
-  RT_CLIENTS_FILE="$(get "$t" CLIENTS_FILE RADIUS_CLIENTS_CONF_NAME)"; export RT_CLIENTS_FILE
+  RT_CLIENTS_FILE="$(get "$t" CLIENTS_CONF_NAME RADIUS_CLIENTS_CONF_NAME)"; export RT_CLIENTS_FILE
 
   render "${TEMPLATE_DIR}/sql_tenant.tmpl" > "${FR_ETC}/mods-enabled/${RT_SQL_MODULE}"
   "$GEN_SITE" "$t" "$RT_SQL_MODULE" "${FR_ETC}/sites-enabled/default" "${FR_ETC}/sites-enabled/${t}" >/dev/null
