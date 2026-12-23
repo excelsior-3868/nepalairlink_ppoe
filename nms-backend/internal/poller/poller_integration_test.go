@@ -67,3 +67,35 @@ func TestSNMPFailureFallsBackToTCP(t *testing.T) {
 		t.Fatalf("both silent: status=%s alerts=%d, want down/1", status, open)
 	}
 }
+
+// Huawei OLTs number their ports above 2^31 (0/0/0 is 4194304000 or higher), which a signed INT cannot hold.
+func TestHuaweiInterfaceIndexIsStored(t *testing.T) {
+	db := testdb.Open(t)
+	ctx := context.Background()
+
+	if _, err := db.ExecContext(ctx, `DELETE FROM devices WHERE name='huawei-ifindex'`); err != nil {
+		t.Fatal(err)
+	}
+	r, err := db.ExecContext(ctx, `INSERT INTO devices(name,ip,role,poll_method,sys_descr) VALUES('huawei-ifindex','127.0.0.2','olt','snmp','')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := r.LastInsertId()
+
+	p := New(db, alerts.NewEngine(db), "central", 0, 1)
+	d := deviceRow{ID: id, Name: "huawei-ifindex", Role: "olt"}
+	const idx = 4294967295 // the largest index SNMP can carry
+	for i := 0; i < 2; i++ {
+		if err := p.recordInterfaces(ctx, d, []ifSample{{Index: idx, Name: "gpon0/0/0", OperStatus: "up"}, {Index: 1, Name: "meth0", OperStatus: "up"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	var top int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), MAX(if_index) FROM interfaces WHERE device_id=?`, id).Scan(&n, &top); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 || top != idx {
+		t.Fatalf("rows=%d max if_index=%d, want 2 and %d", n, top, int64(idx))
+	}
+}
