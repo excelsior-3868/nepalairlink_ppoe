@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, ReactNode } from 'react
 import { api } from './api'
 import { invalidateCache } from './cache'
 
-export type Role = 'admin' | 'reseller' | 'seller'
+export type Role = 'super_admin' | 'admin' | 'reseller' | 'seller'
 
 export interface AuthUser {
   id: number
@@ -19,6 +19,20 @@ export interface AuthUser {
   must_reset_password: boolean
   permissions: Record<string, boolean>
   totp_enabled?: boolean
+  /** True for the Super Admin. Its `role` is shown to the UI as 'admin' so it sees every Admin screen. */
+  super_admin?: boolean
+}
+
+/** The server's super_admin role is mapped to 'admin' for the UI, keeping a flag for Super Admin-only screens. */
+export function normalizeUser(u: AuthUser): AuthUser {
+  return (u.role as string) === 'super_admin' ? { ...u, role: 'admin', super_admin: true } : u
+}
+
+/** Is this user allowed by a menu/route role list? 'super_admin' entries match only the Super Admin. */
+export function roleAllowed(user: { role: Role; super_admin?: boolean } | null | undefined, roles?: Role[]): boolean {
+  if (!roles) return true
+  if (!user) return false
+  return roles.includes(user.role) || (!!user.super_admin && roles.includes('super_admin'))
 }
 
 export type LoginResult =
@@ -66,7 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         localStorage.removeItem('airlink_admin_token')
         setImpersonating(false)
       }
-      setUser(data.data)
+      setUser(normalizeUser(data.data))
     } catch {
       setUser(null)
     } finally {
@@ -92,7 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // role's cards) until each query's staleTime happened to expire.
     invalidateCache()
     localStorage.setItem('airlink_token', token)
-    setUser(nextUser)
+    setUser(normalizeUser(nextUser))
   }
 
   const login = async (username: string, password: string, recaptchaToken?: string): Promise<LoginResult> => {

@@ -34,6 +34,8 @@ interface SystemLoadRecord {
 export default function SystemLoad() {
   const pppoeOnly = useBranding().branding.pppoe_only
   const { refresh } = useAuth()
+  const [admins, setAdmins] = useState<{ id: number; name: string; username: string; wallet_balance?: number | string }[]>([])
+  const [targetId, setTargetId] = useState<number | ''>('')
   const [walletAmount, setWalletAmount] = useState('')
   const [gbAmount, setGbAmount] = useState('')
   const [note, setNote] = useState('')
@@ -74,6 +76,13 @@ export default function SystemLoad() {
     }
   }, [page, perPage, search])
 
+  const loadAdmins = useCallback(() => {
+    api.get('/users', { params: { role: 'admin', per_page: 100 } })
+      .then((r) => setAdmins(r.data?.data?.data ?? []))
+      .catch(() => setAdmins([]))
+  }, [])
+  useEffect(() => { loadAdmins() }, [loadAdmins])
+
   useEffect(() => {
     fetchHistory(page, perPage, search)
   }, [page, perPage, search, fetchHistory])
@@ -85,13 +94,15 @@ export default function SystemLoad() {
     setBusy(true)
 
     try {
-      const payload: any = {}
+      if (!targetId) { setErr('Select the Admin to load.'); setBusy(false); return }
+      const payload: any = { user_id: targetId }
       if (walletAmount) payload.wallet_amount = parseFloat(walletAmount)
       if (gbAmount) payload.gb_amount = parseFloat(gbAmount)
       if (note) payload.note = note
 
       await api.post('/admin/system-load', payload)
-      setSuccess('System load processed successfully. Your balance has been updated.')
+      setSuccess('System load processed successfully. The Admin balance has been updated.')
+      loadAdmins()
       setWalletAmount('')
       setGbAmount('')
       setNote('')
@@ -117,7 +128,7 @@ export default function SystemLoad() {
     <div className="space-y-6">
       <PageTitle
         title="System Load"
-        subtitle="Load additional master credits directly into the root Admin account"
+        subtitle="Allocate wallet balance to an Admin account (Super Admin only)"
         icon={<PlusCircle size={22} className="text-emerald-500" />}
       />
 
@@ -129,12 +140,22 @@ export default function SystemLoad() {
               Master Vault Load
             </h2>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Load balance or data quota directly into your root Admin account pool.
+              Load balance or data quota into the selected Admin. Admins then assign it on to their resellers.
             </p>
           </div>
         </div>
 
         <form onSubmit={handleSystemLoad} className="space-y-3">
+          <div className="max-w-sm">
+            <label className="text-[11px] font-bold text-slate-500 uppercase block mb-1">Admin</label>
+            <CustomSelect
+              value={targetId}
+              onChange={(v: any) => setTargetId(v === '' ? '' : Number(v))}
+              options={admins.map((a) => ({ value: a.id, label: `${a.name} (${a.username})${a.wallet_balance !== undefined ? ' — ' + rs(a.wallet_balance) : ''}` }))}
+              placeholder="Select an Admin..."
+              searchable
+            />
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
             <div className="md:col-span-3">
               <div className="flex items-center justify-between mb-1">
@@ -200,7 +221,7 @@ export default function SystemLoad() {
             <div className="md:col-span-2">
               <motion.button
                 whileTap={{ scale: 0.96 }}
-                disabled={busy || (!walletAmount && !gbAmount)}
+                disabled={busy || !targetId || (!walletAmount && !gbAmount)}
                 type="submit"
                 className="btn-primary py-2 px-3 w-full flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
               >

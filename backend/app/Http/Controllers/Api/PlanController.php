@@ -23,9 +23,14 @@ class PlanController extends Controller
         if ($request->filled('type')) {
             $query->where('type', $request->input('type'));
         }
+        if ($request->filled('status')) {
+            $query->where('status', $request->input('status'));
+        }
 
         $actor = $request->user();
-        if ($actor && !$actor->isAdmin()) {
+        if ($actor && !$actor->isTopTier()) {
+            // Packages still awaiting (or refused) Super Admin approval are not for sale.
+            $query->whereNotIn('status', ['pending', 'rejected']);
             if ($actor->isReseller()) {
                 // A scoped third-party integration token (e.g. Trekkers Inn's) is bound to
                 // exactly one reseller account — it must never reach into that reseller's own
@@ -37,7 +42,7 @@ class PlanController extends Controller
                     $q->whereNull('created_by')
                       ->orWhere('created_by', $actor->id)
                       ->orWhereIn('created_by', function ($sub) {
-                          $sub->select('id')->from('users')->where('role', 'admin');
+                          $sub->select('id')->from('users')->whereIn('role', ['admin', 'super_admin']);
                       });
                     if ($includeDownline) {
                         $q->orWhereIn('created_by', function ($sub) use ($actor) {
@@ -53,7 +58,7 @@ class PlanController extends Controller
                             ->orWhere('created_by', $actor->id)
                             ->orWhere('created_by', $actor->parent_id)
                             ->orWhereIn('created_by', function ($sub) {
-                                $sub->select('id')->from('users')->where('role', 'admin');
+                                $sub->select('id')->from('users')->whereIn('role', ['admin', 'super_admin']);
                             });
                       });
             }
@@ -66,7 +71,7 @@ class PlanController extends Controller
                 ->whereNull('void_reason')
                 ->where('status', 'ready');
 
-            if ($actor && ! $actor->isAdmin()) {
+            if ($actor && ! $actor->isTopTier()) {
                 if ($actor->isReseller()) {
                     $voucherQuery->where('reseller_id', $actor->id);
                     if (! $this->isFullAccessToken($actor)) {
@@ -126,7 +131,7 @@ class PlanController extends Controller
         } elseif ($request->boolean('via_voucher')) {
             $feature = 'create_voucher_plan';
             $permitted = \App\Models\SystemPermission::isAllowed($feature, $role);
-        } elseif ($request->user()->isAdmin()) {
+        } elseif ($request->user()->isTopTier()) {
             $feature = 'create_plan';
             $permitted = \App\Models\SystemPermission::isAllowed($feature, $role);
         } else {
@@ -159,7 +164,7 @@ class PlanController extends Controller
                 'owner_id' => ['integer', 'exists:users,id']
             ]);
             $ownerId = (int)$request->input('owner_id');
-            if ($request->user()->isAdmin()) {
+            if ($request->user()->isTopTier()) {
                 $creatorId = $ownerId;
             } elseif ($request->user()->isReseller()) {
                 $isSelf = $ownerId === $request->user()->id;
@@ -177,7 +182,12 @@ class PlanController extends Controller
         }
         $data['created_by'] = $creatorId;
         $ownerObj = \App\Models\User::find($creatorId);
-        $isOwnerAdmin = $ownerObj && $ownerObj->role === 'admin';
+        $isOwnerAdmin = $ownerObj && in_array($ownerObj->role, ['admin', 'super_admin'], true);
+
+        // An Admin's new package needs Super Admin approval; the Super Admin's own do not.
+        if ($request->user()->isFranchiseAdmin()) {
+            $data['status'] = 'pending';
+        }
 
         if (($data['type'] ?? 'hotspot') === 'pppoe') {
             $data['package_type'] = 'wallet';
@@ -229,7 +239,7 @@ class PlanController extends Controller
         }
 
         $isPppoeCreator = $plan->type === 'pppoe' && $plan->created_by === $request->user()->id;
-        if (!$request->user()->isAdmin() && !$isPppoeCreator && ($plan->package_type === 'wallet' || $plan->created_by !== $request->user()->id)) {
+        if (!$request->user()->isTopTier() && !$isPppoeCreator && ($plan->package_type === 'wallet' || $plan->created_by !== $request->user()->id)) {
             return $this->fail('You do not have permission to modify this plan.', 403);
         }
 
@@ -251,7 +261,7 @@ class PlanController extends Controller
                 'owner_id' => ['integer', 'exists:users,id']
             ]);
             $ownerId = (int)$request->input('owner_id');
-            if ($request->user()->isAdmin()) {
+            if ($request->user()->isTopTier()) {
                 $creatorId = $ownerId;
             } elseif ($request->user()->isReseller()) {
                 $isSelf = $ownerId === $request->user()->id;
@@ -272,13 +282,13 @@ class PlanController extends Controller
         if (($data['type'] ?? $plan->type) === 'pppoe') {
             $data['package_type'] = 'wallet';
         } elseif ($request->filled('package_type') && in_array($request->input('package_type'), ['wallet', 'gb'])) {
-            $data['package_type'] = ($request->user()->isAdmin() && $request->input('package_type') === 'wallet') ? 'wallet' : 'gb';
+            $data['package_type'] = ($request->user()->isTopTier() && $request->input('package_type') === 'wallet') ? 'wallet' : 'gb';
         }
 
         // A GB package's NAS restriction must be one of its delegated owner's own
         // devices — admin-owned Wallet packages may pin to any device.
         $ownerObj = \App\Models\User::find($creatorId);
-        $isOwnerAdmin = $ownerObj && $ownerObj->role === 'admin';
+        $isOwnerAdmin = $ownerObj && in_array($ownerObj->role, ['admin', 'super_admin'], true);
         if (!empty($data['nas_device_id']) && !$isOwnerAdmin) {
             $nas = \App\Models\NasDevice::find($data['nas_device_id']);
             if (!$nas || $nas->owner_id !== $creatorId) {
@@ -288,9 +298,68 @@ class PlanController extends Controller
             }
         }
 
+        if ($request->user()->isFranchiseAdmin()) {
+            // Admins cannot activate/deactivate: status belongs to the Super Admin.
+            unset($data['status']);
+            $priceOrSpeedChanged = (float) $plan->base_price !== (float) $data['base_price']
+                || (float) $plan->selling_price !== (float) $data['selling_price']
+                || (($data['bandwidth_id'] ?? null) != $plan->bandwidth_id)
+                || (($data['bandwidth'] ?? null) != $plan->bandwidth);
+            if ($plan->status === 'rejected' || ($plan->status === 'active' && $priceOrSpeedChanged)) {
+                // Edit-and-resubmit after a rejection, or a price/speed change on a live package.
+                $data['status'] = 'pending';
+                $data['rejection_reason'] = null;
+            }
+        }
+
         $plan->update($data);
 
         return $this->ok($plan, 'Plan updated.');
+    }
+
+    /** Super Admin: accept a pending package. */
+    public function approve(Request $request, InternetPlan $plan): JsonResponse
+    {
+        if ($plan->status !== 'pending') {
+            return $this->fail('Only a pending package can be approved.', 422);
+        }
+        $plan->update(['status' => 'active', 'rejection_reason' => null, 'reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
+
+        return $this->ok($plan->fresh(), 'Package approved.');
+    }
+
+    /** Super Admin: reject a pending package with a reason; the Admin can edit and resubmit it. */
+    public function reject(Request $request, InternetPlan $plan): JsonResponse
+    {
+        if ($plan->status !== 'pending') {
+            return $this->fail('Only a pending package can be rejected.', 422);
+        }
+        $data = $request->validate(['reason' => ['required', 'string', 'min:3', 'max:500']]);
+        $plan->update(['status' => 'rejected', 'rejection_reason' => $data['reason'], 'reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
+
+        return $this->ok($plan->fresh(), 'Package rejected.');
+    }
+
+    /** Super Admin: stop new sales and renewals on a live package (existing users keep it until expiry). */
+    public function deactivate(Request $request, InternetPlan $plan): JsonResponse
+    {
+        if ($plan->status !== 'active') {
+            return $this->fail('Only an active package can be deactivated.', 422);
+        }
+        $plan->update(['status' => 'disabled', 'reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
+
+        return $this->ok($plan->fresh(), 'Package deactivated.');
+    }
+
+    /** Super Admin: put a deactivated package back on sale. */
+    public function reactivate(Request $request, InternetPlan $plan): JsonResponse
+    {
+        if ($plan->status !== 'disabled') {
+            return $this->fail('Only a deactivated package can be reactivated.', 422);
+        }
+        $plan->update(['status' => 'active', 'reviewed_by' => $request->user()->id, 'reviewed_at' => now()]);
+
+        return $this->ok($plan->fresh(), 'Package reactivated.');
     }
 
     public function destroy(InternetPlan $plan): JsonResponse
@@ -311,7 +380,7 @@ class PlanController extends Controller
         }
 
         $isPppoeCreator = $plan->type === 'pppoe' && $plan->created_by === request()->user()->id;
-        if (!request()->user()->isAdmin() && !$isPppoeCreator && ($plan->package_type === 'wallet' || $plan->created_by !== request()->user()->id)) {
+        if (!request()->user()->isTopTier() && !$isPppoeCreator && ($plan->package_type === 'wallet' || $plan->created_by !== request()->user()->id)) {
             return $this->fail('You do not have permission to delete this plan.', 403);
         }
 
@@ -323,9 +392,56 @@ class PlanController extends Controller
             return $this->fail('Cannot delete a plan that already has PPPoE subscribers.', 422);
         }
 
+        // An Admin's delete is only a request; the Super Admin decides.
+        if (request()->user()->isFranchiseAdmin()) {
+            if ($plan->delete_requested_at) {
+                return $this->fail('A deletion request for this package is already awaiting Super Admin approval.', 422);
+            }
+            $plan->update([
+                'delete_requested_at' => now(),
+                'delete_requested_by' => request()->user()->id,
+                'delete_rejection_reason' => null,
+            ]);
+
+            return $this->ok($plan->fresh(), 'Deletion request sent for Super Admin approval.');
+        }
+
         $plan->delete();
 
         return $this->ok(null, 'Plan deleted.');
+    }
+
+    /** Super Admin: approve an Admin's deletion request (re-checks the plan is still unused). */
+    public function approveDelete(Request $request, InternetPlan $plan): JsonResponse
+    {
+        if (! $plan->delete_requested_at) {
+            return $this->fail('There is no deletion request for this package.', 422);
+        }
+        if ($plan->vouchers()->exists()) {
+            return $this->fail('Cannot delete a plan that already has vouchers.', 422);
+        }
+        if ($plan->pppoeCustomers()->exists()) {
+            return $this->fail('Cannot delete a plan that already has PPPoE subscribers.', 422);
+        }
+        $plan->delete();
+
+        return $this->ok(null, 'Package deleted.');
+    }
+
+    /** Super Admin: refuse a deletion request, with a reason the Admin can read. */
+    public function rejectDelete(Request $request, InternetPlan $plan): JsonResponse
+    {
+        if (! $plan->delete_requested_at) {
+            return $this->fail('There is no deletion request for this package.', 422);
+        }
+        $data = $request->validate(['reason' => ['required', 'string', 'min:3', 'max:500']]);
+        $plan->update([
+            'delete_requested_at' => null,
+            'delete_requested_by' => null,
+            'delete_rejection_reason' => $data['reason'],
+        ]);
+
+        return $this->ok($plan->fresh(), 'Deletion request rejected.');
     }
 
     /**
@@ -350,7 +466,7 @@ class PlanController extends Controller
     {
         $ignoreId = $plan?->id;
         $user = $request->user();
-        if ($user && !$user->isAdmin()) {
+        if ($user && !$user->isTopTier()) {
             if (!\App\Models\SystemPermission::isAllowed('customize_plan_bandwidth', $user->role)) {
                 // If updating, verify they didn't change it. If creating, force defaults/null.
                 if ($ignoreId) {

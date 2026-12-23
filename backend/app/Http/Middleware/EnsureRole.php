@@ -16,7 +16,8 @@ class EnsureRole
     {
         $user = $request->user();
 
-        if (! $user || ($roles && ! in_array($user->role, $roles, true))) {
+        // The Super Admin passes every role gate (it sees everything).
+        if (! $user || ($roles && $user->role !== 'super_admin' && ! in_array($user->role, $roles, true))) {
             return response()->json([
                 'success' => false,
                 'message' => 'This action is not permitted for your role.',

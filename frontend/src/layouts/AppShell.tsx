@@ -9,7 +9,7 @@ import {
   Network, Server, Radio, AlertTriangle, UserCog, Rocket
 } from 'lucide-react'
 
-import { Role, useAuth } from '../lib/auth'
+import { Role, roleAllowed, useAuth } from '../lib/auth'
 import { useBranding } from '../lib/branding'
 import { rs, gb } from '../lib/format'
 import ImpersonateModal from '../components/ImpersonateModal'
@@ -57,6 +57,8 @@ const NAV: NavItem[] = [
       { to: '/plans/pppoe', label: 'Package Plan', roles: ['admin', 'reseller'], icon: Package, color: 'text-violet-500', perm: 'view_plans' },
     ]
   },
+  { to: '/package-approvals', label: 'Package Approvals', icon: Package, roles: ['super_admin'], color: 'text-violet-500' },
+  { to: '/admins', label: 'Admin Accounts', icon: Users2, roles: ['super_admin'], color: 'text-indigo-500' },
   { to: '/resellers', label: 'Add/View Resellers', icon: Users2, roles: ['admin'], color: 'text-purple-500', perm: 'view_resellers' },
   { to: '/sellers', label: 'Add/View Sellers', icon: Store, roles: ['admin', 'reseller'], color: 'text-amber-500', perm: 'view_sellers', hotspot: true },
   { to: '/funds', label: 'Wallet / GB Allocation', icon: WalletIcon, roles: ['admin', 'reseller', 'seller'], color: 'text-emerald-500' },
@@ -75,28 +77,28 @@ const NAV: NavItem[] = [
   },
   { to: '/vouchers', label: 'Voucher Sales', icon: Ticket, roles: ['admin', 'reseller', 'seller'], color: 'text-rose-500', perm: ['generate_voucher', 'reports'], hotspot: true },
   { to: '/diagnostics', label: 'Customer Diagnostic', icon: Terminal, roles: ['admin', 'reseller', 'seller'], color: 'text-slate-600' },
-  { to: '/monitoring', label: 'System Monitor', icon: Activity, roles: ['admin'], color: 'text-emerald-500' },
+  { to: '/monitoring', label: 'System Monitor', icon: Activity, roles: ['super_admin'], color: 'text-emerald-500' },
   { to: '/ledger', label: 'Accounting & Ledger', icon: BookOpen, roles: ['admin', 'reseller', 'seller'], color: 'text-emerald-500' },
   {
     label: 'Settings',
 
     icon: Shield,
-    roles: ['admin', 'reseller', 'seller'],
+    roles: ['super_admin'],
     color: 'text-slate-500',
     children: [
-      { to: '/settings/branding', label: 'Branding', roles: ['admin', 'reseller', 'seller'], icon: Palette, color: 'text-indigo-500' },
-      { to: '/settings/security', label: 'Security (2FA)', roles: ['admin'], icon: Shield, color: 'text-emerald-500' },
-      { to: '/settings/payment-methods', label: 'Payment Methods', roles: ['admin'], icon: CreditCard, color: 'text-sky-500' },
-      { to: '/settings/chart-of-accounts', label: 'Chart of Accounts', roles: ['admin'], icon: BookOpen, color: 'text-emerald-600' },
-      { to: '/settings/system-load', label: 'System Load', roles: ['admin'], icon: WalletIcon, color: 'text-emerald-500' },
-      { to: '/settings/voucher-card', label: 'Voucher Card', roles: ['admin', 'reseller', 'seller'], icon: Ticket, color: 'text-rose-500', hotspot: true },
-      { to: '/settings/api-tokens', label: 'API Tokens', roles: ['admin', 'reseller', 'seller'], icon: Key, color: 'text-indigo-500', perm: 'manage_api_tokens' },
-      { to: '/settings/seasons', label: 'Season Duration', roles: ['admin'], icon: Calendar, color: 'text-amber-500' },
-      { to: '/nas', label: 'NAS / Routers', roles: ['admin'], icon: Router, color: 'text-violet-500' },
-      { to: '/permissions', label: 'Permissions', roles: ['admin'], icon: ShieldCheck, color: 'text-rose-600' },
-      { to: '/logs', label: 'Login Logs', roles: ['admin'], icon: ShieldCheck, color: 'text-pink-500' },
-      { to: '/settings/deployment', label: 'Deployment Guide', roles: ['admin'], icon: Rocket, color: 'text-sky-500' },
-      { to: '/settings/high-availability', label: 'High Availability', roles: ['admin'], icon: ShieldCheck, color: 'text-teal-500' },
+      { to: '/settings/branding', label: 'Branding', roles: ['super_admin'], icon: Palette, color: 'text-indigo-500' },
+      { to: '/settings/security', label: 'Security (2FA)', roles: ['super_admin'], icon: Shield, color: 'text-emerald-500' },
+      { to: '/settings/payment-methods', label: 'Payment Methods', roles: ['super_admin'], icon: CreditCard, color: 'text-sky-500' },
+      { to: '/settings/chart-of-accounts', label: 'Chart of Accounts', roles: ['super_admin'], icon: BookOpen, color: 'text-emerald-600' },
+      { to: '/settings/system-load', label: 'System Load', roles: ['super_admin'], icon: WalletIcon, color: 'text-emerald-500' },
+      { to: '/settings/voucher-card', label: 'Voucher Card', roles: ['super_admin'], icon: Ticket, color: 'text-rose-500', hotspot: true },
+      { to: '/settings/api-tokens', label: 'API Tokens', roles: ['super_admin'], icon: Key, color: 'text-indigo-500', perm: 'manage_api_tokens' },
+      { to: '/settings/seasons', label: 'Season Duration', roles: ['super_admin'], icon: Calendar, color: 'text-amber-500' },
+      { to: '/nas', label: 'NAS / Routers', roles: ['super_admin'], icon: Router, color: 'text-violet-500' },
+      { to: '/permissions', label: 'Permissions', roles: ['super_admin'], icon: ShieldCheck, color: 'text-rose-600' },
+      { to: '/logs', label: 'Login Logs', roles: ['super_admin'], icon: ShieldCheck, color: 'text-pink-500' },
+      { to: '/settings/deployment', label: 'Deployment Guide', roles: ['super_admin'], icon: Rocket, color: 'text-sky-500' },
+      { to: '/settings/high-availability', label: 'High Availability', roles: ['super_admin'], icon: ShieldCheck, color: 'text-teal-500' },
     ]
   }
 ]
@@ -107,7 +109,7 @@ interface NavListProps {
   location: any;
   expanded: Record<string, boolean>;
   toggleExpanded: (label: string) => void;
-  user: { role: Role; name: string };
+  user: { role: Role; name: string; super_admin?: boolean };
   can: (perm?: string | string[]) => boolean;
   onNavigate?: () => void;
   /** Icon rail: the panel clips its own labels, so nothing here changes shape. */
@@ -171,7 +173,7 @@ const NavList = ({ items, location, expanded, toggleExpanded, user, can, onNavig
                 >
                   <div className="pl-4 flex flex-col gap-1 mt-1 border-l border-slate-100 dark:border-slate-800 ml-4">
                     {it.children
-                      .filter((c) => c.roles.includes(user.role) && can(c.perm))
+                      .filter((c) => roleAllowed(user, c.roles) && can(c.perm))
                       .map((c) => (
                         <NavLink
                           key={c.to}
@@ -280,9 +282,9 @@ export default function AppShell() {
     .map((n) => (pppoeOnly && n.to === '/funds' ? { ...n, label: 'Wallet Allocation' } : n))
     .map((n) => (n.children && pppoeOnly ? { ...n, children: n.children.filter((c) => !c.hotspot) } : n))
     // Hide items the role can't access OR the permission matrix has switched off.
-    .filter((n) => n.roles.includes(user.role) && canAny(n.perm))
+    .filter((n) => roleAllowed(user, n.roles) && canAny(n.perm))
     // Drop parents whose children are all hidden by role/permission.
-    .filter((n) => !n.children || n.children.some((c) => c.roles.includes(user.role) && canAny(c.perm)))
+    .filter((n) => !n.children || n.children.some((c) => roleAllowed(user, c.roles) && canAny(c.perm)))
 
   const doLogout = async () => {
     await logout()
@@ -406,7 +408,7 @@ export default function AppShell() {
             </div>
             <div className={`app-sidebar-label ${collapsed ? 'app-sidebar-label-out' : 'app-sidebar-label-in'} min-w-0 flex-1 overflow-hidden`}>
               <p className="font-extrabold text-sm text-[#003164] dark:text-white truncate leading-tight select-none">{user.name}</p>
-              <p className="text-[10px] text-slate-400 dark:text-slate-400 font-bold capitalize tracking-wider mt-0.5 select-none">{user.role}</p>
+              <p className="text-[10px] text-slate-400 dark:text-slate-400 font-bold capitalize tracking-wider mt-0.5 select-none">{user.super_admin ? 'Super Admin' : user.role}</p>
             </div>
             <ChevronDown
               size={14}
@@ -523,7 +525,7 @@ export default function AppShell() {
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="font-extrabold text-sm text-[#003164] dark:text-white break-words leading-tight">{user.name}</p>
-                    <p className="text-[10px] text-slate-400 dark:text-slate-400 font-bold capitalize tracking-wider mt-0.5">{user.role}</p>
+                    <p className="text-[10px] text-slate-400 dark:text-slate-400 font-bold capitalize tracking-wider mt-0.5">{user.super_admin ? 'Super Admin' : user.role}</p>
                   </div>
                 </div>
 

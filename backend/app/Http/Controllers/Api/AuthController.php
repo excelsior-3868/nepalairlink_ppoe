@@ -346,6 +346,11 @@ class AuthController extends Controller
      */
     private function permissionsFor(User $user): array
     {
+        // The Super Admin is not part of the per-role matrix: every feature is on.
+        if ($user->isSuperAdmin()) {
+            return SystemPermission::all()->mapWithKeys(fn (SystemPermission $p) => [$p->feature => true])->all();
+        }
+
         return SystemPermission::all()
             ->mapWithKeys(fn (SystemPermission $p) => [$p->feature => (bool) $p->getAttribute($user->role)])
             ->all();
