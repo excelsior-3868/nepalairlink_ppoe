@@ -160,6 +160,9 @@ services:
       OPENVPN_USER: "${OPENVPN_USER:-}"
       OPENVPN_PASS: "${OPENVPN_PASS:-}"
       OPENVPN_KEY_PASS: "${OPENVPN_KEY_PASS:-}"
+      # SNMP communities for the credential references "olt-bijule" and "olt-diktel"; set them in .env. Empty = "public".
+      SNMP_COMMUNITY_OLT_BIJULE: "${SNMP_COMMUNITY_OLT_BIJULE:-}"
+      SNMP_COMMUNITY_OLT_DIKTEL: "${SNMP_COMMUNITY_OLT_DIKTEL:-}"
     cap_add:
       - NET_ADMIN
     devices:

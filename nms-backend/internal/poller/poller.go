@@ -17,6 +17,7 @@ type Poller struct {
 	pollerID string
 	interval time.Duration
 	workers  int
+	snmpBad  sync.Map // device id -> true while SNMP fails but TCP answers
 }
 
 func New(db *sql.DB, e *alerts.Engine, pollerID string, interval time.Duration, workers int) *Poller {
@@ -96,6 +97,11 @@ func (p *Poller) pollOne(ctx context.Context, d deviceRow) {
 	switch d.Method {
 	case "snmp":
 		res, err = pollSNMP(Target{IP: d.IP, Port: d.SNMPPort, Version: d.SNMPVersion, CredRef: d.CredRef, WithIfTable: true})
+		if res == nil && err != nil {
+			err = p.tcpFallback(d, err)
+		} else {
+			p.snmpRecovered(d)
+		}
 	case "tcp":
 		err = tcpReachable(d.IP, d.TCPPort)
 	}
@@ -127,6 +133,27 @@ func (p *Poller) pollOne(ctx context.Context, d deviceRow) {
 	}
 	if err := p.recordInterfaces(ctx, d, res.Interfaces); err != nil {
 		slog.Error("poller: interfaces", "device", d.Name, "err", err)
+	}
+}
+
+// tcpFallback decides reachability when SNMP gives nothing: a wrong community or lost
+// UDP over the VPN is not an outage, so the device is down only if its TCP port is
+// silent too. It returns nil when the port answers; the device is then up without telemetry.
+func (p *Poller) tcpFallback(d deviceRow, snmpErr error) error {
+	if tcpReachable(d.IP, d.TCPPort) != nil {
+		p.snmpBad.Delete(d.ID)
+		return snmpErr
+	}
+	// Logged once per episode, not on every poll.
+	if _, already := p.snmpBad.LoadOrStore(d.ID, true); !already {
+		slog.Warn("snmp not answering, but the device is reachable over TCP", "device", d.Name, "err", snmpErr)
+	}
+	return nil
+}
+
+func (p *Poller) snmpRecovered(d deviceRow) {
+	if _, was := p.snmpBad.LoadAndDelete(d.ID); was {
+		slog.Info("snmp answering again", "device", d.Name)
 	}
 }
 

@@ -61,6 +61,10 @@ export interface Device {
   pop: string | null
   parent_id: number | null
   poll_method: string
+  snmp_version?: string
+  snmp_port?: number
+  tcp_port?: number
+  credential_ref?: string
   status: 'up' | 'down' | 'unknown'
   status_since: string
   last_polled_at: string | null

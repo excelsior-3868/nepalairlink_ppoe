@@ -32,6 +32,10 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
   const [srvProfile, setSrvProfile] = useState(device.srv_profile_id != null ? String(device.srv_profile_id) : '')
   const [lineProfileU, setLineProfileU] = useState(device.line_profile_id_untagged != null ? String(device.line_profile_id_untagged) : '')
   const [srvProfileU, setSrvProfileU] = useState(device.srv_profile_id_untagged != null ? String(device.srv_profile_id_untagged) : '')
+  const [pollMethod, setPollMethod] = useState(device.poll_method || 'snmp')
+  const [snmpVersion, setSnmpVersion] = useState(device.snmp_version || '2c')
+  const [credentialRef, setCredentialRef] = useState(device.credential_ref ?? '')
+  const [tcpPort, setTcpPort] = useState(device.tcp_port != null ? String(device.tcp_port) : '')
   const [selectedResellerIds, setSelectedResellerIds] = useState<number[]>([])
   const [resellersInitialized, setResellersInitialized] = useState(false)
   const [err, setErr] = useState('')
@@ -143,7 +147,24 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
       }
     }
 
+    // Only what was edited is sent: an untouched form never alters how a device is polled.
+    const polling: Record<string, unknown> = {}
+    if (pollMethod !== device.poll_method) polling.poll_method = pollMethod
+    if (pollMethod === 'snmp') {
+      if (snmpVersion !== (device.snmp_version || '2c')) polling.snmp_version = snmpVersion
+      if (credentialRef.trim() !== (device.credential_ref ?? '')) polling.credential_ref = credentialRef.trim()
+    }
+    if (pollMethod !== 'none' && tcpPort !== (device.tcp_port != null ? String(device.tcp_port) : '')) {
+      const n = Number(tcpPort)
+      if (!Number.isInteger(n) || n < 1 || n > 65535) {
+        setErr('TCP Polling Port Must Be Between 1 And 65535')
+        return
+      }
+      polling.tcp_port = n
+    }
+
     update.mutate({
+      ...polling,
       // The role itself becomes 'olt' through POST /olts, together with the login.
       ...(!isOlt && !converting && role !== device.role ? { role } : {}),
       name: name.trim(),
@@ -304,6 +325,54 @@ export default function EditDeviceModal({ device, onClose, onSuccess }: EditDevi
                     )}
                   </div>
                 )}
+
+                <div>
+                  <div className="pb-1 mb-3.5 border-b border-slate-100 dark:border-slate-800">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Polling
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                    <Field label="Polling Method">
+                      <CustomSelect
+                        value={pollMethod}
+                        onChange={setPollMethod}
+                        options={[
+                          { value: 'snmp', label: 'SNMP' },
+                          { value: 'tcp', label: 'TCP Port Ping' },
+                          { value: 'none', label: 'None (Disabled)' },
+                        ]}
+                      />
+                    </Field>
+                    {pollMethod === 'snmp' && (
+                      <>
+                        <Field label="SNMP Version">
+                          <CustomSelect
+                            value={snmpVersion}
+                            onChange={setSnmpVersion}
+                            options={[
+                              { value: '2c', label: 'Version 2c' },
+                              { value: '3', label: 'Version 3' },
+                            ]}
+                          />
+                        </Field>
+                        <Field label="Credential Reference">
+                          <input value={credentialRef} onChange={(e) => setCredentialRef(e.target.value)} className={inputCls} placeholder="default" autoComplete="off" />
+                        </Field>
+                      </>
+                    )}
+                    {pollMethod !== 'none' && (
+                      <Field label="TCP Polling Port">
+                        <input type="number" min="1" max="65535" value={tcpPort} onChange={(e) => setTcpPort(e.target.value)} className={inputCls} />
+                      </Field>
+                    )}
+                  </div>
+                  {pollMethod === 'snmp' && device.poll_method !== 'snmp' && (
+                    <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+                      Turn On SNMP On The Device First. The Credential Reference Is A Name; The Community Itself Is Set On The Server.
+                    </p>
+                  )}
+                </div>
 
                 {/* Section 2: Tagged Mode Profiles */}
                 <div>
