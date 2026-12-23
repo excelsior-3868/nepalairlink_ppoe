@@ -52,7 +52,13 @@ sql @SQL_MODULE@ {
 		# max = 5 was too small: interim-accounting updates from ~200
 		# tenant sessions arrive in a synchronized burst every 5 min and
 		# saturate the pool ("already at max"). MariaDB allows 151.
-		max = 20
+		#
+		# max = 20 was still too small on Golden (Dec 2026: ~4k errors/day).
+		# rlm_sql in 3.2 does not queue: a worker thread that finds the pool at
+		# max fails the request outright. The only number that cannot be exceeded
+		# is the worker count, so match thread pool max_servers (32,
+		# radiusd.conf). Raise both together.
+		max = 32
 		spare = 1
 		uses = 0
 		retry_delay = 30
