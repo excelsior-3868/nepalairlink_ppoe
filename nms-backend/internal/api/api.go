@@ -277,12 +277,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 		}
 
 		if queryErr == nil && status == "active" {
-			nmsRole := "viewer"
-			if role == "admin" {
-				nmsRole = "admin"
-			} else if role == "reseller" {
-				nmsRole = "operator"
-			}
+			nmsRole := nmsRoleFor(role)
 			ctx := context.WithValue(r.Context(), userKey, principal{ID: userID, Name: username, Role: nmsRole, OriginalRole: role})
 			next.ServeHTTP(w, r.WithContext(ctx))
 			return
@@ -311,6 +306,19 @@ func (s *Server) auth(next http.Handler) http.Handler {
 
 		fail(w, 401, "invalid token")
 	})
+}
+
+// nmsRoleFor maps a billing role to an NMS role. The Super Admin sits above Admin and can do
+// everything an Admin can.
+func nmsRoleFor(billingRole string) string {
+	switch billingRole {
+	case "super_admin", "admin":
+		return "admin"
+	case "reseller":
+		return "operator"
+	default:
+		return "viewer"
+	}
 }
 
 func (s *Server) canAccessOLT(ctx context.Context, r *http.Request, oltID int64) bool {
