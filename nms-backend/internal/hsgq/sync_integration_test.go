@@ -167,3 +167,33 @@ func TestSyncDoesNotStealInactiveONTFromAnotherOLT(t *testing.T) {
 		t.Errorf("HSGQ OLT holds %d ONTs, want %d (every listed ONT except the one owned elsewhere)", n, want)
 	}
 }
+
+func TestSyncStoresTheLastDownCause(t *testing.T) {
+	pool := testdb.Open(t)
+	ctx := context.Background()
+	r, err := pool.ExecContext(ctx, `INSERT INTO devices(name,ip,role,vendor,poll_method,sys_descr) VALUES(?,'10.9.9.7','olt','HSGQ','tcp','')`, fmt.Sprintf("hsgq-cause-%d", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := r.LastInsertId()
+	if _, err := pool.ExecContext(ctx, `INSERT INTO olts(device_id,ssh_host_key,pon_ports) VALUES(?,'','')`, id); err != nil {
+		t.Fatal(err)
+	}
+	const sn = "48575443B0B0B0B1"
+	row := ONTRow{PON: 1, ONU: 0, SN: sn, RunState: "online", ConfigState: "normal", MatchState: "initial"}
+	svc := NewService(pool, nil)
+	// first listing (insert), a later drop (update), then a listing without a reason
+	for _, c := range []struct{ reason, want string }{{"Laser out", "LOS"}, {"Power down", "dying-gasp"}, {"", ""}} {
+		row.DownReason = c.reason
+		if _, err := svc.replacePort(ctx, id, 1, []ONTRow{row}); err != nil {
+			t.Fatal(err)
+		}
+		var got sql.NullString
+		if err := pool.QueryRowContext(ctx, `SELECT last_down_cause FROM ont_inventory WHERE serial_number=?`, sn).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got.String != c.want || got.Valid != (c.want != "") {
+			t.Errorf("reason %q stored as %+v, want %q", c.reason, got, c.want)
+		}
+	}
+}

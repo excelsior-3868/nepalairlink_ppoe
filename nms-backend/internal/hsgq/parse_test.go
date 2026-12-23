@@ -251,3 +251,14 @@ func TestMayClaim(t *testing.T) {
 		}
 	}
 }
+
+func TestDownCauseUsesTheHuaweiWording(t *testing.T) {
+	for in, want := range map[string]any{
+		"Power down": "dying-gasp", "Laser out": "LOS", " power down ": "dying-gasp",
+		"": nil, "-": nil, "Deactive": "Deactive",
+	} {
+		if got := DownCause(in); got != want {
+			t.Errorf("DownCause(%q) = %v, want %v", in, got, want)
+		}
+	}
+}

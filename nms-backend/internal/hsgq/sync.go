@@ -327,13 +327,14 @@ func (s *Service) replacePort(ctx context.Context, oltID int64, pon int, rows []
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO ont_inventory (serial_number, olt_id, frame, slot, pon_port, ont_id, description, run_state, config_state, match_state, last_seen_at)
-			VALUES (?,?,0,0,?,?,?,?,?,?, CASE WHEN ?='online' THEN NOW() END)
+			INSERT INTO ont_inventory (serial_number, olt_id, frame, slot, pon_port, ont_id, description, run_state, config_state, match_state, last_down_cause, last_seen_at)
+			VALUES (?,?,0,0,?,?,?,?,?,?,?, CASE WHEN ?='online' THEN NOW() END)
 			ON DUPLICATE KEY UPDATE olt_id=VALUES(olt_id), frame=0, slot=0, pon_port=VALUES(pon_port), ont_id=VALUES(ont_id),
 			  description=IF(description='', VALUES(description), description),
 			  run_state=VALUES(run_state), config_state=VALUES(config_state), match_state=VALUES(match_state),
+			  last_down_cause=VALUES(last_down_cause),
 			  last_seen_at=CASE WHEN VALUES(run_state)='online' THEN NOW() ELSE ont_inventory.last_seen_at END`,
-			r.SN, oltID, r.PON, r.ONU, r.Name, r.RunState, r.ConfigState, r.MatchState, r.RunState); err != nil {
+			r.SN, oltID, r.PON, r.ONU, r.Name, r.RunState, r.ConfigState, r.MatchState, DownCause(r.DownReason), r.RunState); err != nil {
 			return 0, err
 		}
 	}

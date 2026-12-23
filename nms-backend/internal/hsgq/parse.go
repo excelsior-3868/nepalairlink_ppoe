@@ -102,6 +102,22 @@ func ParseONTTable(out string) ONTTable {
 	return tab
 }
 
+// DownCause turns the "Last Link down reason" column into the wording the Huawei OLTs use, which last_down_cause and
+// the ONT page expect: "Power down" is a dying gasp and "Laser out" is loss of the ONT's light. Another reason is kept
+// as printed (up to the column's 64 characters); an empty one is nil. The listing has no time for the event.
+func DownCause(reason string) any {
+	reason = strings.TrimSpace(reason)
+	switch strings.ToLower(reason) {
+	case "", "-":
+		return nil
+	case "power down":
+		return "dying-gasp"
+	case "laser out":
+		return "LOS"
+	}
+	return reason[:min(len(reason), 64)]
+}
+
 func cut(line string, reasonOff, nameOff int) (reason, name string) {
 	if len(line) > reasonOff {
 		end := min(nameOff, len(line))
