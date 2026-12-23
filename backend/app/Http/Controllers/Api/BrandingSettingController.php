@@ -55,9 +55,9 @@ class BrandingSettingController extends Controller
 
         unset($validated['logo_file']);
 
-        // Service mode is a system-wide switch: only an admin may flip it, even though
-        // resellers/sellers can edit the rest of the branding.
-        if ($request->user()?->role !== 'admin') {
+        // Branding and service mode are Super Admin only (route middleware enforces it);
+        // this stays as a second guard for the system-wide pppoe_only switch.
+        if (! $request->user()?->isSuperAdmin()) {
             unset($validated['pppoe_only']);
         }
 

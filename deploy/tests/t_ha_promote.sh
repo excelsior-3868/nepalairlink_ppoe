@@ -12,6 +12,7 @@ HA_DIR=$HA_DIR
 COMPOSE_DIR=$TMP/compose
 DB_CONTAINER=golden-db
 RADIUS_CONTAINER=golden-radius
+RADIUS_VIRTUAL_SERVER=allinone
 MT_URL=https://10.0.0.1
 MT_USER=ha
 MT_PASS=secret
@@ -61,7 +62,7 @@ test_promote_order_of_operations() {
   for x in "$e" "$t" "$r" "$o" "$m" "$u" "$v"; do [ -n "$x" ] || { echo "    missing step in order.log"; cat "$TMP/order.log"; return 1; }; done
   [ "$e" -lt "$t" ] && [ "$t" -lt "$r" ] && [ "$r" -lt "$o" ] && [ "$o" -lt "$m" ] && [ "$m" -lt "$u" ] && [ "$u" -lt "$v" ] \
     || { echo "    wrong order: $e $t $r $o $m $u $v"; return 1; }
-  assert_contains "$(_pcalls)" "sql_golden_primary dead"
+  assert_contains "$(_pcalls)" "sql_allinone_primary dead"
   assert_eq "$(cat "$HA_DIR/role")" primary
   assert_contains "$(cat "$HA_DIR/ha-alerts.log")" "Golden is now running on the VPS"
   assert_contains "$(cat "$TMP/curl.args")" "ip/dns/static/*A"

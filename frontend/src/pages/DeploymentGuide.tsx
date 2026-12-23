@@ -206,7 +206,7 @@ gunzip -c airlink_golden.sql.gz | docker exec -i airlink-mariadb-golden \\
   sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" airlink_golden'
 docker compose up -d --no-build --pull never`}</Code>
         <p>
-          The NAS list (<C>clients-golden.conf</C>) is stored in a Docker volume, not in the database. Copy it from the same export
+          The NAS list (the clients file named by <C>RADIUS_CLIENTS_CONF_NAME</C>, e.g. <C>clients-golden.conf</C>) is stored in a Docker volume, not in the database. Copy it from the same export
           into the <C>radius_shared</C> volume, or add the routers again under NAS / Routers.
         </p>
       </Section>

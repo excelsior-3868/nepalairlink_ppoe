@@ -26,7 +26,9 @@ const blank = {
 
 export default function PppoePlans() {
   const { user, can } = useAuth()
-  const isAdmin = user?.role === 'admin'
+  const isSuper = !!user?.super_admin
+  // Super Admin manages plans like an Admin, but their packages need no approval and they alone set status.
+  const isAdmin = user?.role === 'admin' || isSuper
   // PPPoE plans are defined by whoever holds create_pppoe_plan (admin only by
   // default) — every other role sees this page read-only.
   const canManage = can('create_pppoe_plan')
@@ -111,7 +113,9 @@ export default function PppoePlans() {
   const statusOptions: SelectOption[] = [
     { value: 'all', label: 'All Statuses' },
     { value: 'active', label: 'Active Plans' },
-    { value: 'disabled', label: 'Disabled Plans' },
+    { value: 'pending', label: 'Pending Approval' },
+    { value: 'rejected', label: 'Rejected' },
+    { value: 'disabled', label: 'Deactivated' },
   ]
 
   const openNew = () => {
@@ -200,14 +204,18 @@ export default function PppoePlans() {
     }
   }
 
+  // Admins send new packages and price/speed changes to the Super Admin; the button says so.
+  const submitLabel = !isSuper ? 'Send for Approval' : editId ? 'Save Changes' : 'Create Plan'
+
   const [confirmDelete, setConfirmDelete] = useState<{ open: boolean; plan: any }>({ open: false, plan: null })
 
   const handleDelete = async () => {
     if (!confirmDelete.plan) return
     setBusy(true)
     try {
-      await api.delete(`/plans/${confirmDelete.plan.id}`)
+      const r = await api.delete(`/plans/${confirmDelete.plan.id}`)
       setConfirmDelete({ open: false, plan: null })
+      if (!isSuper && r.data?.message) alert(r.data.message)
       load()
     } catch (e) {
       alert(apiError(e))
@@ -479,8 +487,17 @@ export default function PppoePlans() {
                       </td>
                       <td className="py-3 px-4">
                         <Pill tone={(statusPill[p.status] as any) || 'info'} className="capitalize">
-                          {p.status}
+                          {p.status === 'disabled' ? 'deactivated' : p.status === 'pending' ? 'pending approval' : p.status}
                         </Pill>
+                        {p.delete_requested_at && (
+                          <p className="text-[11px] text-amber-700 mt-1 max-w-[220px] whitespace-normal">Deletion awaiting Super Admin approval</p>
+                        )}
+                        {!p.delete_requested_at && p.delete_rejection_reason && (
+                          <p className="text-[11px] text-rose-600 mt-1 max-w-[220px] whitespace-normal">Deletion rejected: {p.delete_rejection_reason}</p>
+                        )}
+                        {p.status === 'rejected' && p.rejection_reason && (
+                          <p className="text-[11px] text-rose-600 mt-1 max-w-[220px] whitespace-normal">Reason: {p.rejection_reason}</p>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right">
                         {canEdit ? (
@@ -496,8 +513,9 @@ export default function PppoePlans() {
                             <button
                               type="button"
                               onClick={() => setConfirmDelete({ open: true, plan: p })}
+                              disabled={!!p.delete_requested_at}
                               className="p-1.5 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition"
-                              title="Delete Plan"
+                              title={p.delete_requested_at ? 'Deletion awaiting Super Admin approval' : isSuper ? 'Delete Plan' : 'Request Deletion'}
                             >
                               <Trash2 size={15} />
                             </button>
@@ -534,7 +552,7 @@ export default function PppoePlans() {
         open={open}
         onClose={() => setOpen(false)}
         title={editId ? 'Edit PPPoE Plan' : 'Create PPPoE Plan'}
-        widthClassName="max-w-xl"
+        widthClassName="max-w-3xl"
       >
         <div className="space-y-4">
           {/* Tab Headers */}
@@ -578,19 +596,25 @@ export default function PppoePlans() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
-                  Status
-                </label>
-                <CustomSelect
-                  value={form.status}
-                  onChange={(v) => setForm({ ...form, status: v })}
-                  options={[
-                    { value: 'active', label: 'Active (Available for Recharge)' },
-                    { value: 'disabled', label: 'Disabled (Archived)' },
-                  ]}
-                />
-              </div>
+              {isSuper ? (
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 mb-1.5">
+                    Status
+                  </label>
+                  <CustomSelect
+                    value={form.status === 'disabled' ? 'disabled' : 'active'}
+                    onChange={(v) => setForm({ ...form, status: v })}
+                    options={[
+                      { value: 'active', label: 'Active (Available for Recharge)' },
+                      { value: 'disabled', label: 'Deactivated (no new sales or renewals)' },
+                    ]}
+                  />
+                </div>
+              ) : (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-xl px-3 py-2">
+                  New packages, and any change to price or speed, are sent to the Super Admin for approval before they can be sold or renewed.
+                </p>
+              )}
 
               {isAdmin && (
                 <div>
@@ -731,10 +755,10 @@ export default function PppoePlans() {
                 type="button"
                 onClick={save}
                 disabled={busy}
-                className="px-5 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-sm hover:shadow transition disabled:opacity-50 flex items-center gap-2"
+                className="btn-primary px-5 py-2 text-xs disabled:opacity-50 flex items-center gap-2"
               >
                 {busy && <div className="w-3.5 h-3.5 rounded-full border-2 border-white/20 border-t-white animate-spin" />}
-                <span>{editId ? 'Save Changes' : 'Create Plan'}</span>
+                <span>{submitLabel}</span>
               </button>
             </div>
           </div>
@@ -746,9 +770,11 @@ export default function PppoePlans() {
         open={confirmDelete.open}
         onClose={() => setConfirmDelete({ open: false, plan: null })}
         onConfirm={handleDelete}
-        title="Delete PPPoE Plan"
-        message={`Are you sure you want to permanently delete plan "${confirmDelete.plan?.name}"? This action cannot be undone.`}
-        confirmText="Delete Plan"
+        title={isSuper ? 'Delete PPPoE Plan' : 'Request Plan Deletion'}
+        message={isSuper
+          ? `Are you sure you want to permanently delete plan "${confirmDelete.plan?.name}"? This action cannot be undone.`
+          : `Send a request to the Super Admin to delete plan "${confirmDelete.plan?.name}"? It stays as it is until they approve.`}
+        confirmText={isSuper ? 'Delete Plan' : 'Send for Approval'}
       />
     </div>
   )

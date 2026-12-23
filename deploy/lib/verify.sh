@@ -17,7 +17,7 @@ verify_stack() {
   FAILS=0
   local port; port="$(grep -E '^GOLDEN_WEB_PORT=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- || true)"; port="${port:-80}"
   local secret; secret="$(grep -E '^RADIUS_DOCKER_NETWORKS_SECRET=' "$INSTALL_DIR/.env" 2>/dev/null | cut -d= -f2- || true)"
-  local fr=airlink-golden-freeradius c
+  local fr=airlink-golden-freeradius c vserver; vserver="$(env_need RADIUS_VIRTUAL_SERVER)"
 
   for c in airlink-mariadb-golden $fr airlink-backend-golden airlink-nms-golden airlink-frontend-golden; do
     _check "container $c running/healthy" _container_ok "$c"
@@ -34,12 +34,12 @@ verify_stack() {
 
   # --- RADIUS configuration ---
   _check "freeradius config check (freeradius -Cx)" docker exec "$fr" freeradius -Cx -lstdout
-  _check "radius settings: reject_delay=0, Expire-After, sql_golden + golden site enabled" docker exec "$fr" sh -c \
-    'grep -Eq "^[[:space:]]*reject_delay[[:space:]]*=[[:space:]]*0" /etc/freeradius/radiusd.conf &&
+  _check "radius settings: reject_delay=0, Expire-After, sql_${vserver} + ${vserver} site enabled" docker exec "$fr" sh -c \
+    'v="$1"; grep -Eq "^[[:space:]]*reject_delay[[:space:]]*=[[:space:]]*0" /etc/freeradius/radiusd.conf &&
      grep -q "Expire-After" /etc/freeradius/dictionary &&
-     test -e /etc/freeradius/mods-enabled/sql_golden && test -e /etc/freeradius/sites-enabled/golden'
-  # Probe from the container's own golden_link address: source IP matches the golden_docker
-  # client (172.30.0.0/16), so this exercises the golden virtual server and sql_golden.
+     test -e "/etc/freeradius/mods-enabled/sql_$v" && test -e "/etc/freeradius/sites-enabled/$v"' sh "$vserver"
+  # Probe from the container's own golden_link address: source IP matches the tenant docker
+  # client (172.30.0.0/16), so this exercises the tenant virtual server and its SQL module.
   # An Access-Reject for an unknown probe user proves the whole path; no reply is a failure.
   local ip out
   ip="$(docker inspect -f '{{(index .NetworkSettings.Networks "airlink_golden_local_net").IPAddress}}' "$fr" 2>/dev/null || true)"

@@ -152,6 +152,24 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Kathmandu
+      # Tenant settings, rendered into each tenant's SQL module / virtual server /
+      # clients file by docker/freeradius/render-tenants.sh. Not required here:
+      # the entrypoint stops with an error naming any required setting that is
+      # missing. One tenant: the unprefixed names below. Several: RADIUS_TENANTS
+      # plus TENANT_<ID>_* in the file named by RADIUS_TENANTS_ENV_FILE.
+      RADIUS_TENANTS: "${RADIUS_TENANTS:-}"
+      RADIUS_VIRTUAL_SERVER: "${RADIUS_VIRTUAL_SERVER:-}"
+      RADIUS_CLIENTS_CONF_NAME: "${RADIUS_CLIENTS_CONF_NAME:-}"
+      TENANT_DB_HOST: "${TENANT_DB_HOST:-}"
+      TENANT_DB_NAME: "${TENANT_DB_NAME:-}"
+      TENANT_DB_USER: "${TENANT_DB_USER:-}"
+      TENANT_DB_PASS: "${TENANT_DB_PASS:-}"
+      # Only read when a clients file does not exist yet (first run).
+      TENANT_DOCKER_SUBNET: "${TENANT_DOCKER_SUBNET:-}"
+      TENANT_DOCKER_SECRET: "${TENANT_DOCKER_SECRET:-}"
+    env_file:
+      - path: ${RADIUS_TENANTS_ENV_FILE:-/dev/null}
+        required: false
     ports:
       - "${PROD_RADIUS_AUTH_PORT:-1812}:1812/udp"
       - "${PROD_RADIUS_ACCT_PORT:-1813}:1813/udp"
@@ -173,8 +191,11 @@ services:
       # Shared with the Golden stack. Separate from tenant_link on purpose:
       # `annapurna_docker` claims all of 172.31.0.0/16 for the annapurna
       # virtual server, so Golden's containers need their own subnet
-      # (172.30.0.0/16, matched by `golden_docker`) to reach the right DB.
+      # (172.30.0.0/16, matched by the tenant docker client, `<tenant>_docker`) to reach the right DB.
       - golden_link
+      # Shared with the Global stack (its own /16): this FreeRADIUS reaches Global's
+      # MariaDB over it. Without it the Global tenant's logins fail.
+      - global_link
     healthcheck:
       test: ["CMD", "pgrep", "-x", "freeradius"]
       interval: 15s
@@ -223,6 +244,11 @@ networks:
   #   docker network create airlink_golden_link --subnet 172.30.0.0/16
   golden_link:
     name: airlink_golden_link
+    external: true
+  # Global tenant link. Create once, by hand:
+  #   docker network create airlink_global_link --subnet 172.29.0.0/16
+  global_link:
+    name: airlink_global_link
     external: true
 
 volumes:

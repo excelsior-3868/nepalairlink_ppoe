@@ -5,6 +5,14 @@ VPS_IP=169.58.174.21
 export LOCAL_IP VPS_IP
 
 _HA_REQUIRED_KEYS="HA_SITE HA_DIR COMPOSE_DIR DB_CONTAINER RADIUS_CONTAINER"
+
+# ha_primary_module: name of the FreeRADIUS SQL module that writes to the local primary,
+# sql_<RADIUS_VIRTUAL_SERVER>_primary (RADIUS_VIRTUAL_SERVER is set in ha.env: golden on the Golden
+# server). Never guessed: empty setting = error.
+ha_primary_module() {
+  [ -n "${RADIUS_VIRTUAL_SERVER:-}" ] || { echo "ha: missing key RADIUS_VIRTUAL_SERVER in ha.env (the tenant's FreeRADIUS virtual server, e.g. golden)" >&2; return 1; }
+  echo "sql_${RADIUS_VIRTUAL_SERVER}_primary"
+}
 # MikroTik REST access: required only with HA_AGENT_ACTIONS=all (after the cut-over). Before that they may be
 # empty (the golden-ha router user does not exist yet): every mt_* call then answers "unreachable" (exit 2)
 # without contacting the router, and the scripts that change the router refuse (ha_require_mt).

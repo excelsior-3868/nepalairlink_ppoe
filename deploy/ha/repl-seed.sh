@@ -68,7 +68,7 @@ my_sid="$(ha_sql "SELECT @@server_id" 2>/dev/null | head -1 | tr -d '[:space:]')
 [[ "$peer_sid" =~ ^[0-9]+$ ]] && [[ "$my_sid" =~ ^[0-9]+$ ]] \
   || die "cannot read server_id (local '$my_sid', peer '$peer_sid'); nothing changed"
 [ "$my_sid" != "$peer_sid" ] \
-  || die "local and peer both have server_id=$my_sid: set GOLDEN_DB_CNF (VPS golden-replica.cnf, Local golden-primary.cnf) in the compose .env and recreate golden-mariadb; nothing changed"
+  || die "local and peer both have server_id=$my_sid: set GOLDEN_DB_CNF (VPS golden-replica.cnf, Local golden-primary.cnf) in the compose .env and recreate allinone-mariadb; nothing changed"
 
 ha_log "seeding from $PEER_HOST:$PEER_PORT as $HA_SITE"
 ha_sql "STOP SLAVE; RESET SLAVE ALL; RESET MASTER;" >/dev/null || die "cannot reset local replication state"

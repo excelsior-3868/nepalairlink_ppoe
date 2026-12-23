@@ -41,7 +41,25 @@ class User extends Authenticatable
     }
 
     // --- Role helpers ---
+    public function isSuperAdmin(): bool
+    {
+        return $this->role === 'super_admin';
+    }
+
+    /** Admin or Super Admin: the tiers that manage plans for everyone below. */
+    public function isTopTier(): bool
+    {
+        return in_array($this->role, ['admin', 'super_admin'], true);
+    }
+
+    /** Admin tier. The Super Admin sees and can do everything an Admin can, so it counts here too. */
     public function isAdmin(): bool
+    {
+        return in_array($this->role, ['admin', 'super_admin'], true);
+    }
+
+    /** Strictly a franchise Admin (not the Super Admin): the tier whose package changes need approval. */
+    public function isFranchiseAdmin(): bool
     {
         return $this->role === 'admin';
     }
@@ -95,6 +113,7 @@ class User extends Authenticatable
     public function creatableChildRole(): ?string
     {
         return match ($this->role) {
+            'super_admin' => 'admin',
             'admin' => 'reseller',
             'reseller' => 'seller',
             default => null,
@@ -107,8 +126,12 @@ class User extends Authenticatable
      */
     public function scopeVisibleTo($query, User $actor)
     {
-        if ($actor->isAdmin()) {
+        if ($actor->isSuperAdmin()) {
             return $query;
+        }
+        if ($actor->isAdmin()) {
+            // Admins never see or touch the Super Admin tier above them.
+            return $query->where('role', '!=', 'super_admin');
         }
         if ($actor->isReseller()) {
             return $query->where(fn ($q) => $q->where('parent_id', $actor->id)->orWhere('id', $actor->id));
@@ -120,6 +143,13 @@ class User extends Authenticatable
     /** True if $actor may act on / view this user. */
     public function isManagedBy(User $actor): bool
     {
+        if ($actor->isSuperAdmin()) {
+            return true;
+        }
+        if ($this->role === 'super_admin') {
+            return $this->id === $actor->id;
+        }
+
         return $actor->isAdmin()
             || $this->id === $actor->id
             || $this->parent_id === $actor->id;

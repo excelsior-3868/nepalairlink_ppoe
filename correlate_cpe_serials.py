@@ -52,12 +52,12 @@ DB_PASS = os.getenv("DB_PASSWORD", "airlink_pass")
 DB_NAME = "airlink_golden"
 
 def get_db():
-    # Try container IP first, then golden-mariadb, then localhost:3310
-    candidates = [
-        (os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306),
-        ("golden-mariadb", 3306),
-        ("127.0.0.1", 3310),
-    ]
+    # Try container IP first, then TENANT_DB_HOST, then localhost:3310
+    candidates = [(os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306)]
+    tenant_host = os.getenv("TENANT_DB_HOST")  # this server's DB hostname, from .env (no guessed name)
+    if tenant_host:
+        candidates.append((tenant_host, 3306))
+    candidates.append(("127.0.0.1", 3310))
     for host, port in candidates:
         try:
             conn = pymysql.connect(

@@ -37,6 +37,9 @@ class SystemPermission extends Model
      */
     public static function isAllowed(string $feature, string $role): bool
     {
+        // Super Admin sits above every role and is not bound by the per-role matrix.
+        if ($role === 'super_admin') return true;
+
         if (!array_key_exists($feature, self::$cache)) {
             self::$cache[$feature] = self::where('feature', $feature)->first();
         }

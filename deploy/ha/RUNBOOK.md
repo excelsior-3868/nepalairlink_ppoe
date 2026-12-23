@@ -342,7 +342,7 @@ Migrations run when the app starts (`RUN_MIGRATIONS=1`); the same tag on both se
 at T+35. The backend migration `2026_12_22_000001` (permission `manage_high_availability`) runs with this deploy on the
 VPS. **Only after** the hard gate holds on that server and the VPS role guard is enabled (1.6).
 
-The new compose files recreate `golden-mariadb` with the HA config, which boots **`read_only=ON`**: an app started before
+The new compose files recreate `allinone-mariadb` with the HA config, which boots **`read_only=ON`**: an app started before
 the role guard opened the database would fail its migrations and stop (it is not restarted). So every deploy from here on
 starts the database alone, lets the guard apply the role, and only then starts the rest. `deploy/ha/deploy-up.sh` (installed
 in `/opt/golden-ha`) does exactly that; on a node whose marker is not `primary` it starts only the database.
@@ -354,7 +354,7 @@ grep '^GOLDEN_DB_CNF=' /home/airlink_golden/.env           # golden-replica.cnf 
 grep '^COMPOSE_FILE=' /etc/golden-ha/ha.env                 # docker-compose.golden.yml
 docker network inspect airlink_golden_link -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}'   # a subnet containing 172.30.0.2 (172.30.0.0/16)
 docker network inspect airlink_golden_link -f '{{range .Containers}}{{.Name}} {{.IPv4Address}}{{"\n"}}{{end}}'
-#   172.30.0.2 must be free or already airlink-mariadb-golden's: the new compose pins golden-mariadb there
+#   172.30.0.2 must be free or already airlink-mariadb-golden's: the new compose pins allinone-mariadb there
 #   (the golden-link tunnel forwards to 172.30.0.2:3306). If airlink-prod-freeradius holds .2, stop and plan a window.
 ```
 
@@ -365,12 +365,12 @@ systemctl stop golden-role-guard.timer                        # pause during the
 git pull                                                      # (the merge, once the hard gate holds)
 docker compose -f docker-compose.golden.yml build
 /opt/golden-ha/deploy/ha/deploy-up.sh --expect-dir /home/airlink_golden
-#   = up -d --no-deps --no-build golden-mariadb; wait healthy; role-guard.sh (marker primary: read_only=OFF,
+#   = up -d --no-deps --no-build allinone-mariadb; wait healthy; role-guard.sh (marker primary: read_only=OFF,
 #     radmin direct, guarded services up); then up -d --no-build --remove-orphans for the rest
 systemctl start golden-role-guard.timer
 ```
 
-By hand, if `deploy-up.sh` is not available: `docker compose -f docker-compose.golden.yml up -d --no-deps golden-mariadb`,
+By hand, if `deploy-up.sh` is not available: `docker compose -f docker-compose.golden.yml up -d --no-deps allinone-mariadb`,
 wait until `docker inspect -f '{{.State.Health.Status}}' airlink-mariadb-golden` says `healthy`,
 `/opt/golden-ha/deploy/ha/role-guard.sh` once, then `docker compose -f docker-compose.golden.yml up -d`. Every later VPS
 deploy uses the same sequence.
@@ -408,11 +408,11 @@ read-only until then).
 
 FreeRADIUS writes `radacct` times with `FROM_UNIXTIME()`, in the database's time zone. The VPS database runs on UTC
 and the restored history is UTC; Local's ran on Asia/Kathmandu (2026-12-22), which would put every session after the
-cut-over 5:45 h off. `docker-compose.local.yml` now sets `TZ: UTC` on `golden-mariadb` only. On Local (no traffic yet):
+cut-over 5:45 h off. `docker-compose.local.yml` now sets `TZ: UTC` on `allinone-mariadb` only. On Local (no traffic yet):
 
 ```bash
 cd /data/golden_billing    # after copying the updated docker-compose.local.yml in as docker-compose.yml
-docker compose up -d --no-deps golden-mariadb
+docker compose up -d --no-deps allinone-mariadb
 docker exec airlink-mariadb-golden sh -c 'mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -N -e "SELECT @@system_time_zone, NOW(), UTC_TIMESTAMP()"'
 ```
 
@@ -474,7 +474,7 @@ cd /data/golden_billing && sudo deploy/install.sh --only restore_db --force-rest
 test ! -e /data/golden_billing/.restore-in-progress && echo "restore clean"
 ```
 
-   (to rehearse the NAS list too: `--only place_radius_clients,restore_db --radius-clients /data/restore-test/clients-golden.conf`). Check row counts of `pppoe_customers`, `radcheck`, `radreply`, `radacct`, `payments`,
+   (to rehearse the NAS list too: `--only place_radius_clients,restore_db --radius-clients /data/restore-test/clients-allinone.conf`). Check row counts of `pppoe_customers`, `radcheck`, `radreply`, `radacct`, `payments`,
    `nas_devices`, `devices`, `olt_resellers` and `MAX(radacctid)` are equal on both sides.
 2. Wipe the copy on Local afterwards (drop `airlink_golden`, delete the test export). Check the Local DB is empty again.
 3. OLT access lists, **read-only**: from the Local NMS tunnel (not started yet in rehearsal) or from the Mera/VPS
@@ -510,7 +510,7 @@ in your shell on each server first.
 | T+0 | Freeze | On the VPS: press **Freeze VPS** on Settings → High Availability (confirm `FREEZE VPS` + 2FA; the restricted agent from 1.6 carries it out). It sets the frozen flag (staff UI read-only, nginx blocks the staff API), stops queue/scheduler/nms/golden-jobs and comments the ovpn-health, correlate_cpe_serials and sync_ont_optical cron lines (`#FREEZE `). The role guard timer stays enabled: the guard honours the flag (database open, app and web up, the four services never started, RADIUS mode left alone), so a VPS reboot during the freeze brings the read-only UI back. CLI fallback: `/opt/golden-ha/deploy/ha/freeze-vps.sh --freeze` (it refreshes the HA state at once, so the page and the frozen screen follow). It does not touch RADIUS (that is T+5, a separate manual step). | HA page shows Frozen; no Golden jobs: `docker ps` shows no queue/scheduler/nms; `docker exec airlink-nms-golden ip link show tun0` fails or the container is stopped; `systemctl is-enabled golden-role-guard.timer` = enabled; `crontab -l \| grep -c '^#FREEZE '` = 3 on the VPS today (correlate_cpe_serials, sync_ont_optical, ovpn-health) |
 | T+5 | Note the catch-up start (no RADIUS change) | VPS, just before T+10: `ha_sql "SELECT NOW()"` and write it down as `SINCE` (database clock, UTC). RADIUS is not touched: the shared server keeps writing Golden accounting into the VPS database until the switch; T+56 carries it over | `SINCE` recorded; test login OK |
 | T+10 | Consistent dump + NAS list | `/home/airlink_golden/deploy/export-golden-state.sh /tmp/golden-export`; copy through the tunnel with `rsync` to Local | `sha256sum -c MANIFEST.txt` on Local |
-| T+20 | Restore on Local; NAS list into Local RADIUS | Leave pre-migration mode (1.15) first: Local `.env` `GOLDEN_DB_CNF=golden-primary.cnf`, then `docker compose up -d --no-deps golden-mariadb` (boots read-only; root restores regardless); Then Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-golden.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-golden.conf` (`172.16.17.1`, `virtual_server = golden`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
+| T+20 | Restore on Local; NAS list into Local RADIUS | Leave pre-migration mode (1.15) first: Local `.env` `GOLDEN_DB_CNF=golden-primary.cnf`, then `docker compose up -d --no-deps allinone-mariadb` (boots read-only; root restores regardless); Then Local: `docker compose stop app nms freeradius`; `deploy/install.sh --only place_radius_clients,restore_db --force-restore --db-dump <dir>/airlink_golden.sql.gz --radius-clients <dir>/clients-allinone.conf` (`<dir>` = the copied `golden-state-<ts>` directory; flags in `deploy/README.md`); then **add the router's LAN-address client** to the placed `clients-allinone.conf` (`172.16.17.1`, `virtual_server = allinone`, own new secret); `PORTAL_SECRET`, `PORTAL_COMPANY_NAME`, `PORTAL_TRUSTED_PEERS`, `PORTAL_CLIENT_CIDRS` into `.env` | restore clean (no `.restore-in-progress`) |
 | T+35 | Start Local without jobs | `docker compose up -d app web freeradius` by hand (no `--profile jobs`; the role guard is still off, so it does not start services) | app container healthy; `docker exec airlink-backend-golden php artisan migrate:status` shows nothing pending; row counts equal to the VPS |
 | T+40 | **Go / no-go** | record the decision in the change log. After GO only, make Local writable: `. /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env; ha_sql "SET GLOBAL read_only=OFF"` | decision recorded; `ha_sql "SELECT @@read_only"` = 0 on Local before T+42 (before the GO Local has taken no writes); after read_only=OFF: staff UI login works via the tunnel URL |
 | T+41 | Local database clock is UTC (1.14) | Local: `ha_sql "SELECT @@system_time_zone, NOW(), UTC_TIMESTAMP()"`; VPS: `ha_sql "SELECT NOW()"` | `UTC`, NOW() = UTC_TIMESTAMP(), and equal to the VPS within seconds; else stop: do not switch the router |
@@ -558,7 +558,7 @@ Notes for the table:
 Without the 1.10 rollout there is no `golden_buffered` module: skip the `ha_radmin` lines below (they fail harmlessly); the
 VPS database has kept every gap row itself, so nothing needs draining.
 
-Before T+40 (Local has no writes). `sql_golden_primary` stays dead; no module file is edited:
+Before T+40 (Local has no writes). `sql_allinone_primary` stays dead; no module file is edited:
 
 ```bash
 . /opt/golden-ha/deploy/ha/lib/ha.sh; ha_load_env
@@ -571,7 +571,7 @@ docker exec airlink-prod-freeradius ls /var/log/freeradius/radacct/golden-buffer
 # Local: docker compose down
 ```
 
-In direct mode the replay site writes the held accounting into the VPS database (`sql_golden`, `golden-mariadb:3306`); the
+In direct mode the replay site writes the held accounting into the VPS database (`sql_allinone`, `allinone-mariadb:3306`); the
 spool drains within about 30-60 s (held packets retry every 30 s). No module file is edited. As a safety net, if detail files
 remain after 10 minutes, stop and escalate. (Behaviour proven by case (g) of `docker/freeradius/it/golden_modes.sh` in the Mera
 repository, branch `feat/golden-ha-radius`.)

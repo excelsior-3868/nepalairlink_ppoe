@@ -48,6 +48,7 @@ export const statusPill: Record<string, string> = {
   disabled: 'danger',
   activate: 'success',
   suspended: 'warning',
-  pending: 'secondary',
+  pending: 'warning',
+  rejected: 'danger',
   terminated: 'danger',
 }

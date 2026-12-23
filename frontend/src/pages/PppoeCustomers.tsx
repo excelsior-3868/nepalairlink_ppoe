@@ -1033,7 +1033,7 @@ export default function PppoeCustomers() {
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         title="Create PPPoE Subscriber"
-        widthClassName="max-w-xl"
+        widthClassName="max-w-3xl"
       >
         <div className="space-y-4">
           <div className="flex items-center border-b border-slate-200 dark:border-slate-800">
@@ -1385,7 +1385,7 @@ export default function PppoeCustomers() {
                 type="button"
                 onClick={handleSaveCreate}
                 disabled={busy}
-                className="px-5 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-sm hover:shadow transition disabled:opacity-50 flex items-center gap-2"
+                className="btn-primary px-5 py-2 text-xs disabled:opacity-50 flex items-center gap-2"
               >
                 {busy && <div className="w-3.5 h-3.5 rounded-full border-2 border-white/20 border-t-white animate-spin" />}
                 <span>Create Subscriber</span>
@@ -1696,7 +1696,7 @@ export default function PppoeCustomers() {
               type="button"
               onClick={handleSaveEdit}
               disabled={busy}
-              className="px-5 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-sm hover:shadow transition disabled:opacity-50 flex items-center gap-2"
+              className="btn-primary px-5 py-2 text-xs disabled:opacity-50 flex items-center gap-2"
             >
               {busy && <div className="w-3.5 h-3.5 rounded-full border-2 border-white/20 border-t-white animate-spin" />}
               <span>Save Changes</span>

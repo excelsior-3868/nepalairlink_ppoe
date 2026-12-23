@@ -159,6 +159,7 @@ HA_DIR=$HA_DIR
 COMPOSE_DIR=$TMP/compose
 DB_CONTAINER=golden-db
 RADIUS_CONTAINER=golden-radius
+RADIUS_VIRTUAL_SERVER=allinone
 MT_URL=https://10.0.0.1
 MT_USER=ha
 MT_PASS=secret

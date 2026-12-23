@@ -27,7 +27,7 @@ _assert_vps_restored() {
   [ "$(_last 'SET GLOBAL read_only=OFF')" -gt "$(_last 'SET GLOBAL read_only=ON')" ] \
     || { echo "    read_only=OFF must be the last read_only change"; _ol; return 1; }
   [ "$(_last 'golden_buffered fail')" -gt "$(_last 'golden_buffered alive')" ] || { echo "    not back in direct mode"; return 1; }
-  [ "$(_last 'sql_golden_primary dead')" -gt 0 ]
+  [ "$(_last 'sql_allinone_primary dead')" -gt 0 ]
   assert_contains "$(_ol)" "up -d --no-deps queue scheduler nms golden-jobs"
   [ ! -e "$HA_DIR/maintenance" ] || { echo "    maintenance file left behind"; return 1; }
   assert_eq "$(cat "$TMP/mt.first")" vps
@@ -41,8 +41,8 @@ test_failback_happy_path_order() {
   _fb_run
   assert_eq "$(_fb_rc)" 0
   _before "compose: compose --project-directory $TMP/compose -f $TMP/compose/docker-compose.golden.yml --profile jobs stop queue scheduler nms golden-jobs [maint]" 'golden_buffered alive'
-  _before 'golden_buffered alive' 'sql_golden_primary dead'
-  _before 'sql_golden_primary dead' 'SET GLOBAL read_only=ON'
+  _before 'golden_buffered alive' 'sql_allinone_primary dead'
+  _before 'sql_allinone_primary dead' 'SET GLOBAL read_only=ON'
   _before 'SET GLOBAL read_only=ON' 'peer-sql: SHOW SLAVE STATUS'
   _before 'peer-sql: SHOW SLAVE STATUS' "VALUES ('become_primary'"
   _before "VALUES ('become_primary'" 'SET GLOBAL gtid_slave_pos=@@gtid_binlog_pos'
@@ -50,7 +50,7 @@ test_failback_happy_path_order() {
   _before 'CHANGE MASTER TO' 'mt: PATCH ip/dns/static/*A'
   _before 'mt: PATCH ip/dns/static/*A' 'mt: POST radius/move'
   _before 'mt: POST radius/move' 'fake-guard role=secondary'
-  _before 'sql_golden_primary alive' 'fake-guard role=secondary'
+  _before 'sql_allinone_primary alive' 'fake-guard role=secondary'
   _before 'fake-guard role=secondary' 'peer-sql: SELECT role FROM golden_ha.node_state'
   c="$(grep 'CHANGE MASTER' "$TMP/order.log")"
   assert_contains "$c" "MASTER_HOST='172.30.0.1', MASTER_PORT=3307"
@@ -472,7 +472,7 @@ test_failback_crash_at_every_step_never_two_writers() {
   _fb_crash "CHANGE MASTER"
   _fb_crash "mt: PATCH ip/dns/static"
   _fb_crash "mt: POST radius/move"
-  _fb_crash "sql_golden_primary alive"
+  _fb_crash "sql_allinone_primary alive"
   _fb_crash "peer-sql: SELECT role FROM golden_ha.node_state"
   # inside the undo
   _fb_crash "golden_buffered fail" "$lag"

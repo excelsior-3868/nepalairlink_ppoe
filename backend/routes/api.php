@@ -59,6 +59,14 @@ Route::middleware('auth:sanctum')->group(function () {
     // a permission about wallet packages. Which one actually applies depends on the
     // plan's type, so the real decision is made in update()/destroy() — this only
     // turns away callers holding neither.
+    Route::middleware('role:super_admin')->prefix('plans/{plan}')->group(function () {
+        Route::post('/approve', [PlanController::class, 'approve']);
+        Route::post('/reject', [PlanController::class, 'reject']);
+        Route::post('/deactivate', [PlanController::class, 'deactivate']);
+        Route::post('/reactivate', [PlanController::class, 'reactivate']);
+        Route::post('/approve-delete', [PlanController::class, 'approveDelete']);
+        Route::post('/reject-delete', [PlanController::class, 'rejectDelete']);
+    });
     Route::put('/plans/{plan}', [PlanController::class, 'update'])->middleware('permission:create_plan,create_pppoe_plan');
     Route::delete('/plans/{plan}', [PlanController::class, 'destroy'])->middleware('permission:create_plan,create_pppoe_plan');
 
@@ -78,7 +86,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/users', [UserController::class, 'index']);
     Route::get('/users/{user}', [UserController::class, 'show']);
     Route::put('/users/{user}', [UserController::class, 'update']);
-    Route::patch('/users/{user}/status', [UserController::class, 'setStatus'])->middleware('role:admin,reseller');
+    Route::patch('/users/{user}/status', [UserController::class, 'setStatus'])->middleware('role:super_admin,admin,reseller');
+    Route::post('/admins', [UserController::class, 'storeAdmin'])->middleware('role:super_admin');
     Route::post('/resellers', [UserController::class, 'storeReseller'])->middleware('permission:create_reseller');
     Route::post('/sellers', [UserController::class, 'storeSeller'])->middleware(['hotspot', 'permission:create_seller']);
 
@@ -105,7 +114,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/accounts/renewals', [AccountController::class, 'renewals']);
     // Chart of Accounts is the system-wide GL master list — admin only. Resellers
     // and sellers read their own role-scoped figures off the financial dashboard.
-    Route::middleware('role:admin')->group(function () {
+    Route::middleware('role:super_admin')->group(function () {
         Route::get('/accounts/chart-of-accounts', [AccountController::class, 'chartOfAccountsIndex']);
         Route::post('/accounts/chart-of-accounts', [AccountController::class, 'chartOfAccountsStore']);
         Route::put('/accounts/chart-of-accounts/{account}', [AccountController::class, 'chartOfAccountsUpdate']);
@@ -127,10 +136,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Payment Methods
     Route::get('/payment-methods', [PaymentMethodController::class, 'index']);
-    Route::get('/admin/payment-methods', [PaymentMethodController::class, 'adminIndex'])->middleware('role:admin');
-    Route::post('/admin/payment-methods', [PaymentMethodController::class, 'store'])->middleware('role:admin');
-    Route::put('/admin/payment-methods/{id}', [PaymentMethodController::class, 'update'])->middleware('role:admin');
-    Route::delete('/admin/payment-methods/{id}', [PaymentMethodController::class, 'destroy'])->middleware('role:admin');
+    Route::get('/admin/payment-methods', [PaymentMethodController::class, 'adminIndex'])->middleware('role:super_admin');
+    Route::post('/admin/payment-methods', [PaymentMethodController::class, 'store'])->middleware('role:super_admin');
+    Route::put('/admin/payment-methods/{id}', [PaymentMethodController::class, 'update'])->middleware('role:super_admin');
+    Route::delete('/admin/payment-methods/{id}', [PaymentMethodController::class, 'destroy'])->middleware('role:super_admin');
 
 
     Route::get('/parties', [AccountController::class, 'partiesIndex']);
@@ -202,17 +211,18 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // System Permissions Configuration Matrix
     Route::get('/permissions', [PermissionController::class, 'index']);
-    Route::post('/permissions', [PermissionController::class, 'update'])->middleware('role:admin');
+    Route::post('/permissions', [PermissionController::class, 'update'])->middleware('role:super_admin');
 
     // Voucher card design template — read, save, and reset.
     Route::middleware('hotspot')->group(function () {
         Route::get('/voucher-template', [VoucherTemplateController::class, 'index']);
-        Route::post('/voucher-template', [VoucherTemplateController::class, 'save']);
-        Route::delete('/voucher-template', [VoucherTemplateController::class, 'reset']);
+        // Designing the card is a Settings task: Super Admin only (reading stays open for printing).
+        Route::post('/voucher-template', [VoucherTemplateController::class, 'save'])->middleware('role:super_admin');
+        Route::delete('/voucher-template', [VoucherTemplateController::class, 'reset'])->middleware('role:super_admin');
     });
 
     // Branding Settings — update.
-    Route::post('/settings/branding', [BrandingSettingController::class, 'update']);
+    Route::post('/settings/branding', [BrandingSettingController::class, 'update'])->middleware('role:super_admin');
 
     // NAS / router management (admin only). List is readable by all authed users.
     Route::get('/nas', [NasController::class, 'index']);
@@ -230,45 +240,55 @@ Route::middleware('auth:sanctum')->group(function () {
     // Integration API tokens — named, ability-scoped Sanctum tokens a user issues for a
     // third-party app (e.g. a PMS selling vouchers through their reseller/seller account).
     // Scoped to the caller's own tokens only (no route-model binding across users).
-    Route::get('/api-tokens/abilities', [IntegrationTokenController::class, 'abilities']);
-    Route::middleware('permission:manage_api_tokens')->group(function () {
+    Route::get('/api-tokens/abilities', [IntegrationTokenController::class, 'abilities'])->middleware('role:super_admin');
+    Route::middleware(['role:super_admin', 'permission:manage_api_tokens'])->group(function () {
         Route::get('/api-tokens', [IntegrationTokenController::class, 'index']);
         Route::post('/api-tokens', [IntegrationTokenController::class, 'store']);
         Route::delete('/api-tokens/{id}', [IntegrationTokenController::class, 'destroy']);
     });
 
-    Route::middleware(['role:admin', 'permission:manage_high_availability'])->prefix('ha')->group(function () {
+    Route::middleware(['role:super_admin', 'permission:manage_high_availability'])->prefix('ha')->group(function () {
         Route::get('/state', [HighAvailabilityController::class, 'state']);
         Route::post('/requests', [HighAvailabilityController::class, 'request'])->middleware('throttle:ha-request');
         Route::get('/orphans/{name}', [HighAvailabilityController::class, 'orphan']);
         Route::post('/orphans/{name}/review', [HighAvailabilityController::class, 'review']);
     });
 
-    Route::middleware('role:admin')->group(function () {
+    // Settings area — Super Admin only (Nepal Airlink tier).
+    Route::middleware('role:super_admin')->group(function () {
         Route::get('/admin/security/totp', [SecurityController::class, 'totp']);
         Route::put('/admin/security/totp', [SecurityController::class, 'updateTotp']);
-        Route::post('/admin/impersonate/{user}', [AuthController::class, 'impersonate']);
         Route::post('/admin/security/totp/reset/{user}', [SecurityController::class, 'resetUserTotp']);
         Route::get('/admin/system-loads', [UserController::class, 'systemLoadHistory']);
         Route::post('/admin/system-load', [UserController::class, 'systemLoad']);
-        Route::patch('/users/{user}/gb-rate', [UserController::class, 'updateGbRate']);
         Route::post('/nas', [NasController::class, 'store']);
         Route::put('/nas/{nas}', [NasController::class, 'update']);
         Route::delete('/nas/{nas}', [NasController::class, 'destroy']);
-
         Route::get('/login-logs', [LoginLogController::class, 'index']);
+    });
+
+    // RADIUS diagnostics: the NAS page (Super Admin) and the RADIUS logs page (Admin) both use these.
+    Route::middleware('role:admin,super_admin')->group(function () {
         Route::get('/radius/status', [RadiusController::class, 'status']);
         Route::get('/radius/auth-logs', [RadiusController::class, 'authLogs']);
         Route::get('/radius/clients-config', [RadiusController::class, 'clientsConfig']);
         Route::post('/radius/test-auth', [RadiusController::class, 'testAuth']);
         Route::post('/radius/restart', [RadiusController::class, 'restart']);
+    });
 
-        // System & Network Monitoring (admin only)
+    Route::middleware('role:admin')->group(function () {
+        Route::post('/admin/impersonate/{user}', [AuthController::class, 'impersonate']);
+        Route::patch('/users/{user}/gb-rate', [UserController::class, 'updateGbRate']);
+
+    });
+
+    // System & Network Monitoring — Super Admin only.
+    Route::middleware('role:super_admin')->group(function () {
         Route::get('/admin/monitoring/overview', [MonitoringController::class, 'overview']);
         Route::get('/admin/monitoring/nas-status', [MonitoringController::class, 'nasStatus']);
         Route::post('/admin/monitoring/quick-action', [MonitoringController::class, 'quickAction']);
-
-        // Seasons management (admin only)
-        Route::put('/seasons/{season}', [SeasonController::class, 'update']);
     });
+
+    // Seasons management — Settings area, Super Admin only.
+    Route::put('/seasons/{season}', [SeasonController::class, 'update'])->middleware('role:super_admin');
 });

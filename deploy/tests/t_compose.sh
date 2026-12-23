@@ -6,6 +6,14 @@ DB_ROOT_PASSWORD=r
 DB_PASSWORD=airlink_pass
 NMS_SECRET_KEY=n
 RADIUS_DOCKER_NETWORKS_SECRET=testing123
+TENANT_DB_HOST=allinone-mariadb
+RADIUS_VIRTUAL_SERVER=allinone
+RADIUS_CLIENTS_CONF_NAME=clients-allinone.conf
+TENANT_DB_NAME=airlink_golden
+TENANT_DB_USER=airlink
+TENANT_DB_PASS=airlink_pass
+RADIUS_SHARED_VOLUME=allinonehost_radius_shared
+RADIUS_LOGS_VOLUME=allinonehost_radius_logs
 E
 }
 _cfg() { _dummy_env; docker compose -f "$COMPOSE" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" "$@"; }
@@ -17,7 +25,7 @@ test_compose_no_mera_refs() {
 test_compose_jobs_profile() {
   assert_contains "$(_cfg config --profiles)" jobs
   svc="$(_cfg config --services)"
-  for s in golden-mariadb freeradius app nms web docker-proxy; do assert_contains "$svc" "$s"; done
+  for s in allinone-mariadb freeradius app nms web docker-proxy; do assert_contains "$svc" "$s"; done
   assert_not_contains "$svc" queue; assert_not_contains "$svc" scheduler
   assert_contains "$(_cfg --profile jobs config --services)" scheduler
 }
@@ -56,7 +64,7 @@ _mariadb_cnf_source() { # <compose file> <cnf name or empty>
   out="$(GOLDEN_DB_CNF="$2" docker compose -f "$REPO_ROOT/$1" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config --format json)"
   python3 -c '
 import json,sys
-v=json.load(sys.stdin)["services"]["golden-mariadb"]["volumes"]
+v=json.load(sys.stdin)["services"]["allinone-mariadb"]["volumes"]
 m=[x for x in v if x.get("target")=="/etc/mysql/conf.d/zz-golden-ha.cnf"]
 assert m, "no ha cnf mount"
 assert m[0].get("read_only") is True, "not read-only"
@@ -103,7 +111,7 @@ test_compose_golden_mariadb_pinned_on_golden_link() {
     config --format json | python3 -c '
 import json, sys
 c = json.load(sys.stdin)
-n = c["services"]["golden-mariadb"]["networks"]
+n = c["services"]["allinone-mariadb"]["networks"]
 assert n["golden_link"]["ipv4_address"] == "172.30.0.2", n
 assert "default" in n, n
 assert c["networks"]["golden_link"]["name"] == "airlink_golden_link", c["networks"]
@@ -116,11 +124,11 @@ assert c["networks"]["golden_link"]["name"] == "airlink_golden_link", c["network
 # database runs on UTC (no TZ), so Local's must too: else sessions after the cut-over are 5:45 h off the history.
 test_compose_golden_mariadb_runs_on_utc_like_the_vps() {
   local tz
-  tz="$(_cfg config --format json | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["golden-mariadb"].get("environment") or {}).get("TZ",""))')"
-  case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    Local golden-mariadb TZ=$tz (VPS: UTC)"; return 1 ;; esac
+  tz="$(_cfg config --format json | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["allinone-mariadb"].get("environment") or {}).get("TZ",""))')"
+  case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    Local allinone-mariadb TZ=$tz (VPS: UTC)"; return 1 ;; esac
   tz="$(docker compose -f "$REPO_ROOT/docker-compose.golden.yml" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" config --format json 2>/dev/null \
-        | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["golden-mariadb"].get("environment") or {}).get("TZ",""))')"
-  case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    VPS golden-mariadb TZ=$tz"; return 1 ;; esac
+        | python3 -I -c 'import json,sys; print((json.load(sys.stdin)["services"]["allinone-mariadb"].get("environment") or {}).get("TZ",""))')"
+  case "$tz" in ""|UTC|Etc/UTC) ;; *) echo "    VPS allinone-mariadb TZ=$tz"; return 1 ;; esac
 }
 # The pre-migration database config for Local: the primary's settings, but writable.
 test_ha_precutover_cnf_is_the_primary_but_writable() {

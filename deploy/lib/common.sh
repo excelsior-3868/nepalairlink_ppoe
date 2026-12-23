@@ -9,6 +9,15 @@ SECRETS_FILE=""; VPN_FILE=""; RADIUS_CLIENTS_FILE=""; RCLONE_CONF=""; ONLY=""; R
 log() { echo "[$(date '+%F %T')] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+# env_get KEY: value of KEY in $INSTALL_DIR/.env (empty if unset).
+env_get() { grep -E "^$1=" "$INSTALL_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2- || true; }
+# env_need KEY: same, but stops naming the setting when it is missing. Tenant names are never guessed.
+env_need() {
+  local v; v="$(env_get "$1")"
+  [ -n "$v" ] || die "missing setting $1 in $INSTALL_DIR/.env: add it to the --secrets file (see deploy/env-examples/)"
+  printf '%s' "$v"
+}
+
 # Every side-effecting command goes through run so --dry-run can print it.
 run() {
   if [ "$DRY_RUN" = 1 ]; then echo "+ $*"; return 0; fi
@@ -24,7 +33,7 @@ Usage: deploy/install.sh [options]
   --db-from-drive           restore newest dump from Google Drive (rclone)
   --force-restore           restore even if the database already has data
   --vpn-file FILE           OpenVPN profile for NMS -> vpn/olt.ovpn
-  --radius-clients FILE     clients-golden.conf exported from the live server
+  --radius-clients FILE     the tenant clients file (RADIUS_CLIENTS_CONF_NAME) exported from the live server
   --rclone-conf FILE        rclone.conf for Drive backups
   --rclone-remote NAME      rclone remote for backups / --db-from-drive (default gdrive)
   --enable-jobs             also start queue + scheduler and the NMS OpenVPN tunnel

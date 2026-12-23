@@ -3,7 +3,7 @@ import { Navigate, Route, Routes, Link, useLocation } from 'react-router-dom'
 import { Lock, Snowflake } from 'lucide-react'
 import { frozenSeenStore } from './lib/api'
 import { useHaState } from './lib/haState'
-import { Role, useAuth } from './lib/auth'
+import { Role, roleAllowed, useAuth } from './lib/auth'
 import { useBranding } from './lib/branding'
 import AppShell from './layouts/AppShell'
 import Login from './pages/Login'
@@ -12,6 +12,8 @@ import HotspotPlans from './pages/HotspotPlans'
 import PppoePlans from './pages/PppoePlans'
 import Bandwidths from './pages/Bandwidths'
 import Users from './pages/Users'
+import AdminAccounts from './pages/AdminAccounts'
+import PackageApprovals from './pages/PackageApprovals'
 import FundAllocation from './pages/FundAllocation'
 import Transactions from './pages/Transactions'
 import Vouchers from './pages/Vouchers'
@@ -88,7 +90,7 @@ function FrozenScreen({ canManage }: { canManage: boolean }) {
 function FrozenGate({ children }: { children: JSX.Element }) {
   const { user, can } = useAuth()
   const { pathname } = useLocation()
-  const canManage = user?.role === 'admin' && can('manage_high_availability')
+  const canManage = !!user?.super_admin && can('manage_high_availability')
   const { data, isLoading } = useHaState(canManage)
   const seen = useSyncExternalStore(frozenSeenStore.subscribe, frozenSeenStore.get)
   if (canManage && isLoading) return null
@@ -124,7 +126,7 @@ function Guard({ perm, roles, hotspot, children }: { perm?: string | string[]; r
     if (loading) return null
     if (branding.pppoe_only) return <Navigate to="/pppoe/customers" replace />
   }
-  const roleOk = !roles || roles.includes(user.role)
+  const roleOk = roleAllowed(user, roles)
   // A perm list means "any of these grants access" — used where one page now covers
   // what used to be two separately-gated routes.
   const permOk = !perm || (Array.isArray(perm) ? perm.some((p) => can(p)) : can(perm))
@@ -163,8 +165,10 @@ export default function App() {
         <Route path="/pppoe/commission-summary" element={<Guard perm="view_pppoe" roles={['admin', 'reseller']}><PppoeCommissionSummary /></Guard>} />
         <Route path="/plans" element={<PlansIndex />} />
         <Route path="/plans/hotspot" element={<Guard perm="view_plans" hotspot><HotspotPlans /></Guard>} />
-        <Route path="/plans/pppoe" element={<Guard perm="view_plans" roles={['admin', 'reseller']}><PppoePlans /></Guard>} />
+        <Route path="/plans/pppoe" element={<Guard perm="view_plans" roles={['super_admin', 'admin', 'reseller']}><PppoePlans /></Guard>} />
         <Route path="/plans/bandwidth" element={<Guard perm="view_plans"><Bandwidths /></Guard>} />
+        <Route path="/package-approvals" element={<Guard roles={['super_admin']}><PackageApprovals /></Guard>} />
+        <Route path="/admins" element={<Guard roles={['super_admin']}><AdminAccounts /></Guard>} />
         <Route path="/resellers" element={<Guard perm="view_resellers" roles={['admin']}><Users role="reseller" /></Guard>} />
         <Route path="/resellers/:id/snapshot" element={<Guard perm="view_resellers" roles={['admin']}><ResellerSnapshot /></Guard>} />
         <Route path="/sellers" element={<Guard perm="view_sellers" roles={['admin', 'reseller']} hotspot><Users role="seller" /></Guard>} />
@@ -179,21 +183,21 @@ export default function App() {
         <Route path="/vouchers/generate" element={<Guard perm="generate_voucher" hotspot><VoucherGenerator /></Guard>} />
         <Route path="/reports" element={<Navigate to="/vouchers?tab=vouchers" replace />} />
         <Route path="/diagnostics" element={<Guard roles={['admin', 'reseller', 'seller']}><RadiusLogs /></Guard>} />
-        <Route path="/monitoring" element={<Guard roles={['admin']}><Monitoring /></Guard>} />
-        <Route path="/nas" element={<Guard perm="view_settings" roles={['admin']}><Nas /></Guard>} />
-        <Route path="/logs" element={<Guard perm="view_settings" roles={['admin']}><LoginLogs /></Guard>} />
-        <Route path="/permissions" element={<Guard perm="view_settings" roles={['admin']}><Permissions /></Guard>} />
+        <Route path="/monitoring" element={<Guard roles={['super_admin']}><Monitoring /></Guard>} />
+        <Route path="/nas" element={<Guard perm="view_settings" roles={['super_admin']}><Nas /></Guard>} />
+        <Route path="/logs" element={<Guard perm="view_settings" roles={['super_admin']}><LoginLogs /></Guard>} />
+        <Route path="/permissions" element={<Guard perm="view_settings" roles={['super_admin']}><Permissions /></Guard>} />
         <Route path="/settings" element={<Navigate to="/settings/branding" replace />} />
-        <Route path="/settings/branding" element={<Guard roles={['admin', 'reseller', 'seller']}><BrandingSettings /></Guard>} />
-        <Route path="/settings/security" element={<Guard roles={['admin']}><SecuritySettings /></Guard>} />
-        <Route path="/settings/payment-methods" element={<Guard perm="view_settings" roles={['admin']}><PaymentMethods /></Guard>} />
-        <Route path="/settings/chart-of-accounts" element={<Guard roles={['admin']}><ChartOfAccounts /></Guard>} />
-        <Route path="/settings/system-load" element={<Guard perm="view_settings" roles={['admin']}><SystemLoad /></Guard>} />
-        <Route path="/settings/voucher-card" element={<Guard roles={['admin', 'reseller', 'seller']} hotspot><VoucherCardDesigner /></Guard>} />
-        <Route path="/settings/api-tokens" element={<Guard perm="manage_api_tokens" roles={['admin', 'reseller', 'seller']}><ApiTokens /></Guard>} />
-        <Route path="/settings/seasons" element={<Guard perm="view_settings" roles={['admin']}><SeasonDuration /></Guard>} />
-        <Route path="/settings/deployment" element={<Guard perm="view_settings" roles={['admin']}><DeploymentGuide /></Guard>} />
-        <Route path="/settings/high-availability" element={<Guard perm="manage_high_availability" roles={['admin']}><HighAvailability /></Guard>} />
+        <Route path="/settings/branding" element={<Guard roles={['super_admin']}><BrandingSettings /></Guard>} />
+        <Route path="/settings/security" element={<Guard roles={['super_admin']}><SecuritySettings /></Guard>} />
+        <Route path="/settings/payment-methods" element={<Guard perm="view_settings" roles={['super_admin']}><PaymentMethods /></Guard>} />
+        <Route path="/settings/chart-of-accounts" element={<Guard roles={['super_admin']}><ChartOfAccounts /></Guard>} />
+        <Route path="/settings/system-load" element={<Guard perm="view_settings" roles={['super_admin']}><SystemLoad /></Guard>} />
+        <Route path="/settings/voucher-card" element={<Guard roles={['super_admin']} hotspot><VoucherCardDesigner /></Guard>} />
+        <Route path="/settings/api-tokens" element={<Guard perm="manage_api_tokens" roles={['super_admin']}><ApiTokens /></Guard>} />
+        <Route path="/settings/seasons" element={<Guard perm="view_settings" roles={['super_admin']}><SeasonDuration /></Guard>} />
+        <Route path="/settings/deployment" element={<Guard perm="view_settings" roles={['super_admin']}><DeploymentGuide /></Guard>} />
+        <Route path="/settings/high-availability" element={<Guard perm="manage_high_availability" roles={['super_admin']}><HighAvailability /></Guard>} />
 
         {/* NMS Network Management System */}
         <Route path="/nms" element={<Navigate to="/nms/devices" replace />} />

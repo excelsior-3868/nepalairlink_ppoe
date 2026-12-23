@@ -74,6 +74,25 @@ class UserController extends Controller
         return $this->ok($user->loadCount('children'));
     }
 
+    /** Super Admin creates an Admin (franchise) account. Admins are top-level: no parent. */
+    public function storeAdmin(Request $request): JsonResponse
+    {
+        $actor = $request->user();
+        if (! $actor->isSuperAdmin()) {
+            return $this->fail('Only the Super Admin can create Admin accounts.', 403);
+        }
+
+        $data = $this->validateNewUser($request);
+        $admin = User::create($data + [
+            'role' => 'admin',
+            'parent_id' => null,
+            'created_by' => $actor->id,
+            'status' => 'active',
+        ]);
+
+        return $this->created($admin, 'Admin created.');
+    }
+
     /** Admin creates a reseller (parented to the admin). */
     public function storeReseller(Request $request): JsonResponse
     {
@@ -198,15 +217,16 @@ class UserController extends Controller
         return $this->ok($user, "GB rate updated successfully.");
     }
 
-    /** System load of wallet and/or GB balance directly into the admin's account (Admin only). */
+    /** System load of wallet and/or GB balance into an Admin's account (Super Admin only). */
     public function systemLoad(Request $request): JsonResponse
     {
         $actor = $request->user();
-        if (! $actor->isAdmin()) {
-            return $this->fail('Only Admins can perform system loads.', 403);
+        if (! $actor->isSuperAdmin()) {
+            return $this->fail('Only the Super Admin can perform system loads.', 403);
         }
 
         $data = $request->validate([
+            'user_id' => ['required', 'integer', 'exists:users,id'],
             'wallet_amount' => ['nullable', 'numeric', 'min:0'],
             'gb_amount' => ['nullable', 'numeric', 'min:0'],
             'note' => ['nullable', 'string', 'max:255'],
@@ -220,8 +240,13 @@ class UserController extends Controller
             return $this->fail('Please provide a positive amount for wallet or GB balance.', 422);
         }
 
-        \Illuminate\Support\Facades\DB::transaction(function () use ($actor, $walletAmount, $gbAmount, $note) {
-            $user = User::whereKey($actor->id)->lockForUpdate()->first();
+        $target = User::findOrFail($data['user_id']);
+        if ($target->role !== 'admin') {
+            return $this->fail('System load can only be made to an Admin account.', 422);
+        }
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($actor, $target, $walletAmount, $gbAmount, $note) {
+            $user = User::whereKey($target->id)->lockForUpdate()->first();
 
             if ($walletAmount > 0) {
                 $user->increment('wallet_balance', $walletAmount);
@@ -262,15 +287,15 @@ class UserController extends Controller
             ]);
         });
 
-        return $this->ok(['user' => $actor->fresh()], 'System load successful.');
+        return $this->ok(['user' => $target->fresh()], 'System load successful.');
     }
 
-    /** Fetch paginated system load history (Admin only). */
+    /** Fetch paginated system load history (Super Admin only). */
     public function systemLoadHistory(Request $request): JsonResponse
     {
         $actor = $request->user();
-        if (! $actor->isAdmin()) {
-            return $this->fail('Only Admins can view system load history.', 403);
+        if (! $actor->isSuperAdmin()) {
+            return $this->fail('Only the Super Admin can view system load history.', 403);
         }
 
         $query = SystemLoad::query()

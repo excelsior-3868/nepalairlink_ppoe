@@ -93,6 +93,11 @@ class PppoeCustomerService
                 'plan_id' => 'The selected plan is not a PPPoE plan.',
             ]);
         }
+        if ($plan->status !== 'active') {
+            throw ValidationException::withMessages([
+                'plan_id' => 'The selected package is not active (awaiting Super Admin approval or deactivated).',
+            ]);
+        }
 
         // Determine ownership
         $ownerId = $actor->id;
@@ -167,6 +172,11 @@ class PppoeCustomerService
             if ($plan->type !== 'pppoe') {
                 throw ValidationException::withMessages([
                     'plan_id' => 'The selected plan is not a PPPoE plan.',
+                ]);
+            }
+            if ($plan->status !== 'active') {
+                throw ValidationException::withMessages([
+                    'plan_id' => 'The selected package is not active (awaiting Super Admin approval or deactivated).',
                 ]);
             }
         }

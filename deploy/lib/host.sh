@@ -60,11 +60,15 @@ write_env() {
 
   if [ -z "${final[RADIUS_DOCKER_NETWORKS_SECRET]:-}" ]; then
     if [ -t 0 ]; then
-      read -r -s -p "RADIUS_DOCKER_NETWORKS_SECRET (golden_docker client secret): " v; echo >&2
+      read -r -s -p "RADIUS_DOCKER_NETWORKS_SECRET (tenant docker client secret): " v; echo >&2
       final[RADIUS_DOCKER_NETWORKS_SECRET]="$v"
     fi
     [ -n "${final[RADIUS_DOCKER_NETWORKS_SECRET]:-}" ] || die "missing RADIUS_DOCKER_NETWORKS_SECRET: put it in the --secrets file"
   fi
+  # Tenant names come from the secrets file, never from a default.
+  for k in TENANT_DB_HOST RADIUS_VIRTUAL_SERVER RADIUS_CLIENTS_CONF_NAME; do
+    [ -n "${final[$k]:-}" ] || die "missing setting $k: add it to the --secrets file (see deploy/env-examples/golden.env.example)"
+  done
   [ -n "${final[APP_KEY]:-}" ] || final[APP_KEY]="base64:$(openssl rand -base64 32)"
   [ -n "${final[DB_ROOT_PASSWORD]:-}" ] || final[DB_ROOT_PASSWORD]="$(openssl rand -hex 16)"
   [ -n "${final[NMS_SECRET_KEY]:-}" ] || log "warning: NMS_SECRET_KEY not set: OLT passwords already stored encrypted in the restored DB will not decrypt"
@@ -72,7 +76,13 @@ write_env() {
   final[DB_DATABASE]="${final[DB_DATABASE]:-airlink_golden}"
   final[DB_USERNAME]="${final[DB_USERNAME]:-airlink}"
   final[LEGACY_DB_DATABASE]="${final[LEGACY_DB_DATABASE]:-airlink_golden_legacy}"
-  final[DB_PASSWORD]="airlink_pass"   # hardcoded in the FreeRADIUS sql_golden module
+  final[DB_PASSWORD]="airlink_pass"
+  # What the FreeRADIUS container renders its SQL module from (render-tenants.sh).
+  final[TENANT_DB_NAME]="${final[DB_DATABASE]}"
+  final[TENANT_DB_USER]="${final[DB_USERNAME]}"
+  final[TENANT_DB_PASS]="${final[DB_PASSWORD]}"
+  final[TENANT_DOCKER_SECRET]="${final[RADIUS_DOCKER_NETWORKS_SECRET]}"
+  final[TENANT_DOCKER_SUBNET]="${final[TENANT_DOCKER_SUBNET]:-172.30.0.0/16}"   # the fixed subnet of golden_link in docker-compose.local.yml
   final[GOLDEN_WEB_PORT]="${final[GOLDEN_WEB_PORT]:-80}"
   if [ "$ENABLE_JOBS" = 1 ]; then final[NMS_VPN_CONFIG]="/vpn/olt.ovpn"; else final[NMS_VPN_CONFIG]=""; fi
 
