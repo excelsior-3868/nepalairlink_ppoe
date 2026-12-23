@@ -331,6 +331,15 @@ class NetworkDashboardMetrics
             [self::WEAK_RX_DBM]
         )->first();
 
+        // Why the ONTs that are offline now went down. An online ONT keeps its previous cause, so it is not counted.
+        // Null when the NMS schema predates the column; 'unknown' covers OLTs whose causes are not collected.
+        $down = Schema::hasColumn('ont_inventory', 'last_down_cause')
+            ? $onts()->where('run_state', '<>', 'online')->selectRaw(
+                "COALESCE(SUM(last_down_cause='dying-gasp'),0) as power, COALESCE(SUM(last_down_cause LIKE 'LOS%'),0) as fibre,
+                 COALESCE(SUM(last_down_cause IS NULL),0) as unknown_"
+            )->first()
+            : null;
+
         return [
             'scope' => $reseller ? $actor->role : 'all',
             'devices' => [
@@ -345,6 +354,11 @@ class NetworkDashboardMetrics
                 'offline' => (int) $ontTotals->offline,
                 'weak_signal' => (int) $ontTotals->weak_signal,
                 'weak_threshold_dbm' => self::WEAK_RX_DBM,
+                'down_causes' => $down ? [
+                    'power' => (int) $down->power,
+                    'fibre' => (int) $down->fibre,
+                    'unknown' => (int) $down->unknown_,
+                ] : null,
             ],
             'olts' => $this->oltBreakdown($actor, $oltIds),
             'alerts' => $this->alerts($oltIds),

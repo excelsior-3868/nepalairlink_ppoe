@@ -1,6 +1,6 @@
 import { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Activity, CalendarClock, Cable, Network, RefreshCw, Router, Trophy, UserPlus, Users2, Wifi } from 'lucide-react'
+import { Activity, CalendarClock, Cable, Network, PowerOff, RefreshCw, Router, Trophy, UserPlus, Users2, Wifi } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts'
 import { num, date, parseDate } from '../lib/format'
 import { StatCard, GlassCard, EmptyState } from './ui'
@@ -63,6 +63,7 @@ function UtilBar({ pct }: { pct: number }) {
  */
 export default function NetworkDashboard({ metrics: m, role }: { metrics: any; role: string }) {
     const net = m.network
+  const downCauses = net?.onts.down_causes
   const subs = m.subscribers
   const trend: any[] = m.daily_trend || []
   const trendHasActivity = trend.some((t) => t.new_subscribers > 0 || t.expired > 0 || t.recharges > 0)
@@ -128,7 +129,7 @@ export default function NetworkDashboard({ metrics: m, role }: { metrics: any; r
       </div>
 
       {net && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${downCauses ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
           <StatCard
             label="OLT's Online"
             onClick={() => navigate('/nms/devices')}
@@ -153,6 +154,16 @@ export default function NetworkDashboard({ metrics: m, role }: { metrics: any; r
             iconColorClass={iconBox(net.onts.weak_signal ? 'amber' : 'emerald')}
             sub={<span>online ONTs below {net.onts.weak_threshold_dbm} dBm</span>}
           />
+          {downCauses && (
+            <StatCard
+              label="Dying Gasp (Power Loss)"
+              onClick={() => navigate('/nms/registered-onts')}
+              value={<span className={downCauses.power ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}>{num(downCauses.power)}</span>}
+              icon={<PowerOff size={22} />}
+              iconColorClass={iconBox(downCauses.power ? 'rose' : 'emerald')}
+              sub={<span>offline now · {num(downCauses.fibre)} fibre loss, {num(downCauses.unknown)} cause unknown</span>}
+            />
+          )}
         </div>
       )}
 
