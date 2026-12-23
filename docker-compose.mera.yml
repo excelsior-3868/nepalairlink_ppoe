@@ -193,6 +193,9 @@ services:
       # virtual server, so Golden's containers need their own subnet
       # (172.30.0.0/16, matched by the tenant docker client, `<tenant>_docker`) to reach the right DB.
       - golden_link
+      # Shared with the Global stack (its own /16): this FreeRADIUS reaches Global's
+      # MariaDB over it. Without it the Global tenant's logins fail.
+      - global_link
     healthcheck:
       test: ["CMD", "pgrep", "-x", "freeradius"]
       interval: 15s
@@ -241,6 +244,11 @@ networks:
   #   docker network create airlink_golden_link --subnet 172.30.0.0/16
   golden_link:
     name: airlink_golden_link
+    external: true
+  # Global tenant link. Create once, by hand:
+  #   docker network create airlink_global_link --subnet 172.29.0.0/16
+  global_link:
+    name: airlink_global_link
     external: true
 
 volumes:
