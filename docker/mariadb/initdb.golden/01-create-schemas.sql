@@ -18,7 +18,7 @@ CREATE DATABASE IF NOT EXISTS `airlink_golden_legacy`
 
 GRANT SELECT ON `airlink_golden_legacy`.* TO 'airlink'@'%';
 
--- The shared FreeRADIUS connects as this same user from the sql_golden
+-- The shared FreeRADIUS connects as this same user from the sql_allinone
 -- module instance (read radcheck/radreply, write radacct/radpostauth) — all
 -- inside `airlink_golden`, already granted by the entrypoint.
 FLUSH PRIVILEGES;

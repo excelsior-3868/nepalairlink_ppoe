@@ -87,8 +87,8 @@ if [ "$marker" != primary ]; then
   # 4. Marker.
   [ "$DRY" = 1 ] || ha_role_set primary
 
-  # 5. RADIUS direct mode, replay paused-state released into the local sql_golden.
-  for cmd in "set module status golden_buffered fail" "set module status sql_golden_primary dead"; do
+  # 5. RADIUS direct mode, replay paused-state released into the local sql_allinone.
+  for cmd in "set module status golden_buffered fail" "set module status sql_allinone_primary dead"; do
     act ha_radmin "$cmd" || ha_alert_real crit "radmin '$cmd' failed: RADIUS may still buffer"
   done
 

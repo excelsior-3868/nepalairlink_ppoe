@@ -41,7 +41,7 @@ type Config struct {
 func Load() (*Config, error) {
 	c := &Config{
 		HTTPAddr:        env("HTTP_ADDR", ":8080"),
-		DatabaseURL:     env("DATABASE_URL", "airlink:airlink_pass@tcp(golden-mariadb:3306)/airlink_golden?parseTime=true"),
+		DatabaseURL:     env("DATABASE_URL", "airlink:airlink_pass@tcp(allinone-mariadb:3306)/airlink_golden?parseTime=true"),
 		PollerID:        env("POLLER_ID", "central"),
 		PollInterval:    envDur("POLL_INTERVAL", 60*time.Second),
 		PollWorkers:     envInt("POLL_WORKERS", 32),

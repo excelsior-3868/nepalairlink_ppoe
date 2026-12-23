@@ -57,13 +57,13 @@ test_deploy_up_primary_db_then_guard_then_rest() {
     local rc=0; _dup --expect-dir "$TMP/compose" || rc=$?
     assert_eq "$rc" 0 "($site)"
     local d h g u
-    d="$(_line 'up -d --no-deps --no-build golden-mariadb')"; h="$(_line 'State.Health.Status}} golden-db')"
+    d="$(_line 'up -d --no-deps --no-build allinone-mariadb')"; h="$(_line 'State.Health.Status}} golden-db')"
     g="$(_line 'guard role=primary')"; u="$(_line 'up -d --no-build --remove-orphans')"
     [ -n "$d" ] && [ -n "$h" ] && [ -n "$g" ] && [ -n "$u" ] && [ "$d" -lt "$h" ] && [ "$h" -lt "$g" ] && [ "$g" -lt "$u" ] \
       || { echo "    ($site) order: db=$d health=$h guard=$g up=$u"; _dol; return 1; }
     assert_not_contains "$(_dol)" "--profile jobs"
   done
-  assert_contains "$(_dol)" "-f $TMP/compose/docker-compose.golden.yml up -d --no-deps --no-build golden-mariadb"
+  assert_contains "$(_dol)" "-f $TMP/compose/docker-compose.golden.yml up -d --no-deps --no-build allinone-mariadb"
   rm -f "$TMP/order.log"; _dup --jobs
   assert_contains "$(_dol)" "--profile jobs up -d --no-build --remove-orphans"
 }
@@ -91,7 +91,7 @@ test_deploy_up_frozen_primary_opens_db_but_starts_nothing_else() {
     local rc=0; _dup --jobs || rc=$?
     assert_eq "$rc" 4 "(timer $timer)"
     assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "(timer $timer)"
-    [ "$(_line 'up -d --no-deps --no-build golden-mariadb')" -lt "$(_line 'guard role=primary')" ]
+    [ "$(_line 'up -d --no-deps --no-build allinone-mariadb')" -lt "$(_line 'guard role=primary')" ]
     [ "$(_line 'guard role=primary')" -lt "$(_line 'docker-sql: SELECT @@read_only')" ]
     assert_contains "$(cat "$TMP/dup.out")" "frozen: database open"
   done
@@ -141,7 +141,7 @@ test_deploy_up_non_primary_starts_only_the_database() {
       local rc=0; _dup --jobs || rc=$?
       assert_eq "$rc" 4 "($r, timer $timer)"
       assert_eq "$(grep -c ' up -d' "$TMP/order.log")" 1 "($r, timer $timer)"
-      assert_contains "$(_dol)" "up -d --no-deps --no-build golden-mariadb"
+      assert_contains "$(_dol)" "up -d --no-deps --no-build allinone-mariadb"
       if [ "$timer" = 1 ]; then assert_contains "$(_dol)" "guard role=$r"
       else assert_not_contains "$(_dol)" "guard role="; fi
     done
@@ -170,7 +170,7 @@ test_deploy_up_dry_run_changes_nothing() {
   _dup_env vps primary
   _dup --dry-run
   [ ! -e "$TMP/order.log" ]
-  assert_contains "$(cat "$TMP/dup.out")" "+ ha_compose up -d --no-deps --no-build golden-mariadb"
+  assert_contains "$(cat "$TMP/dup.out")" "+ ha_compose up -d --no-deps --no-build allinone-mariadb"
 }
 test_ci_deploy_delegates_to_deploy_up() {
   c="$(cat "$REPO_ROOT/deploy/ci/deploy.sh")"

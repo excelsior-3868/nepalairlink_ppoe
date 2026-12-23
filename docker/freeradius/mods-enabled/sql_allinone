@@ -1,19 +1,19 @@
-# Airlink v3.0 — FreeRADIUS SQL module, GOLDEN tenant.
+# Airlink v3.0 — FreeRADIUS SQL module, ALLINONE tenant.
 #
 # Second SQL instance on the SHARED FreeRADIUS server. Identical in shape to
-# `sql` (the Mera instance) but pointed at Golden's own MariaDB container
+# `sql` (the Mera instance) but pointed at Allinone's own MariaDB container
 # and schema, so the two tenants never share a row.
 #
-# Which instance a request uses is decided by the NAS it came from: Golden
-# client{} stanzas in /var/lib/airlink-radius/clients-golden.conf carry
-#   virtual_server = golden
-# which routes them into the `golden` virtual server (sites-enabled/
-# golden, generated at build time from sites-enabled/default), and that
+# Which instance a request uses is decided by the NAS it came from: Allinone
+# client{} stanzas in /var/lib/airlink-radius/clients-allinone.conf carry
+#   virtual_server = allinone
+# which routes them into the `allinone` virtual server (sites-enabled/
+# allinone, generated at build time from sites-enabled/default), and that
 # server calls THIS instance instead of `sql`.
 #
 # Keep the option set in sync with mods-enabled/sql — the generator only
 # rewrites instance *names*, it does not reconcile settings.
-sql sql_golden {
+sql sql_allinone {
 	dialect = "mysql"
 	driver = "rlm_sql_mysql"
 
@@ -21,9 +21,9 @@ sql sql_golden {
 		warnings = auto
 	}
 
-	# Golden's own MariaDB container, reachable on the shared
+	# Allinone's own MariaDB container, reachable on the shared
 	# airlink_golden_link network under this alias.
-	server = "golden-mariadb"
+	server = "allinone-mariadb"
 	port = 3306
 	login = "airlink"
 	password = "airlink_pass"
@@ -41,15 +41,15 @@ sql sql_golden {
 
 	pool {
 		# start = 0 (Mera's instance uses 1) is deliberate and important:
-		# this is a SHARED server. If Golden's MariaDB is down or still
+		# this is a SHARED server. If Allinone's MariaDB is down or still
 		# booting, opening a connection at instantiate time would abort
 		# FreeRADIUS startup and take MERA's live authentication down with
-		# it. With start = 0 no connection is attempted until a Golden
+		# it. With start = 0 no connection is attempted until a Allinone
 		# NAS actually sends a request; Mera is unaffected either way.
 		start = 0
 		min = 0
 		# max = 5 was too small: interim-accounting updates from ~200
-		# Golden sessions arrive in a synchronized burst every 5 min and
+		# Allinone sessions arrive in a synchronized burst every 5 min and
 		# saturate the pool ("already at max"). MariaDB allows 151.
 		max = 20
 		spare = 1
@@ -60,7 +60,7 @@ sql sql_golden {
 	}
 
 	# Same rationale as the Mera instance: NAS clients live in clients.conf
-	# (written by the Golden app's ClientsConfService), not the `nas` table.
+	# (written by the Allinone app's ClientsConfService), not the `nas` table.
 	read_clients = no
 	client_table = "nas"
 

@@ -49,7 +49,7 @@ def check_and_nsenter():
 def get_db():
     candidates = [
         (os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306),
-        ("golden-mariadb", 3306),
+        ("allinone-mariadb", 3306),
         ("127.0.0.1", 3310),
     ]
     for host, port in candidates:

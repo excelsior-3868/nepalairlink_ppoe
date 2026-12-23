@@ -10,7 +10,7 @@ GRANT SELECT ON `airlink_golden_legacy`.* TO 'airlink'@'%';
 -- host `mariadb`, database `airlink_mera`, and FreeRADIUS refuses to start if
 -- it cannot connect. This stack has no Mera tenant; an empty schema satisfies
 -- the connection. Golden traffic is routed to airlink_golden by
--- `virtual_server = golden` on every client.
+-- `virtual_server = allinone` on every client.
 CREATE DATABASE IF NOT EXISTS `airlink_mera`
   CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 GRANT ALL PRIVILEGES ON `airlink_mera`.* TO 'airlink'@'%';

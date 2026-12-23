@@ -173,7 +173,7 @@ services:
       # Shared with the Golden stack. Separate from tenant_link on purpose:
       # `annapurna_docker` claims all of 172.31.0.0/16 for the annapurna
       # virtual server, so Golden's containers need their own subnet
-      # (172.30.0.0/16, matched by `golden_docker`) to reach the right DB.
+      # (172.30.0.0/16, matched by `allinone_docker`) to reach the right DB.
       - golden_link
     healthcheck:
       test: ["CMD", "pgrep", "-x", "freeradius"]

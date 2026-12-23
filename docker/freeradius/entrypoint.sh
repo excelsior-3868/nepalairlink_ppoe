@@ -12,7 +12,7 @@ CLIENTS_CONF="${SHARED_DIR}/clients.conf"
 # apps never write the same file, and their block-name sequences (which
 # both start at device id 1) can never collide.
 CLIENTS_CONF_ANNAPURNA="${SHARED_DIR}/clients-annapurna.conf"
-CLIENTS_CONF_GOLDEN="${SHARED_DIR}/clients-golden.conf"
+CLIENTS_CONF_ALLINONE="${SHARED_DIR}/clients-allinone.conf"
 TRIGGER_FILE="${SHARED_DIR}/.restart-trigger"
 
 mkdir -p "${SHARED_DIR}"
@@ -25,21 +25,16 @@ if [ ! -f "${CLIENTS_CONF_ANNAPURNA}" ]; then
     echo "[freeradius] Seeding ${CLIENTS_CONF_ANNAPURNA} (first run on this volume)..."
     cp /etc/freeradius/clients-annapurna.conf.seed "${CLIENTS_CONF_ANNAPURNA}"
 fi
-if [ ! -f "${CLIENTS_CONF_GOLDEN}" ]; then
-    echo "[freeradius] Seeding ${CLIENTS_CONF_GOLDEN} (first run on this volume)..."
-    cp /etc/freeradius/clients-golden.conf.seed "${CLIENTS_CONF_GOLDEN}"
+if [ ! -f "${CLIENTS_CONF_ALLINONE}" ]; then
+    echo "[freeradius] Seeding ${CLIENTS_CONF_ALLINONE} (first run on this volume)..."
+    cp /etc/freeradius/clients-allinone.conf.seed "${CLIENTS_CONF_ALLINONE}"
 fi
 touch "${TRIGGER_FILE}"
 chown -R freerad:radiusweb "${SHARED_DIR}"
-chmod 660 "${CLIENTS_CONF}" "${CLIENTS_CONF_ANNAPURNA}" "${CLIENTS_CONF_GOLDEN}" "${TRIGGER_FILE}"
+chmod 660 "${CLIENTS_CONF}" "${CLIENTS_CONF_ANNAPURNA}" "${CLIENTS_CONF_ALLINONE}" "${TRIGGER_FILE}"
 
-echo "[freeradius] Waiting for MariaDB at mariadb:3306 ..."
-# The fd only ever exists inside this subshell — it's closed automatically
-# when the subshell exits, so there's nothing to clean up in the parent.
-until (echo > /dev/tcp/mariadb/3306) 2>/dev/null; do
-    sleep 2
-done
-echo "[freeradius] MariaDB is reachable."
+# No wait for a database here: every SQL module connects lazily (pool start = 0),
+# so FreeRADIUS starts and serves whichever tenant databases are reachable.
 
 # Watch the trigger file the app touches after editing clients.conf
 # (ClientsConfService::requestRestart) and HUP radiusd (pid 1) to reload —

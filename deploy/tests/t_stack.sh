@@ -14,21 +14,21 @@ D
 _good_clients() {
   cat > "$TMP/clients.conf" <<'C'
 # client commented_out { no virtual_server here }
-client golden_docker {
+client allinone_docker {
 	ipaddr = 172.30.0.0/16
 	secret = "testing123"
 	require_message_authenticator = yes
-	virtual_server = golden
+	virtual_server = allinone
 }
 client gol_5 {
 	ipaddr = 10.0.0.1
 	secret = nassecret
-	virtual_server = golden
+	virtual_server = allinone
 }
 C
 }
 
-test_clients_prepare_rewrites_golden_docker_secret() {
+test_clients_prepare_rewrites_allinone_docker_secret() {
   _load_stack; _good_clients
   prepare_radius_clients "$TMP/clients.conf" "$TMP/out.conf" envsecret
   assert_contains "$(cat "$TMP/out.conf")" 'secret = "envsecret"'
@@ -59,7 +59,7 @@ test_clients_not_overwritten_without_force() {
   _load_stack; _good_clients; DRY_RUN=0; RADIUS_CLIENTS_FILE="$TMP/clients.conf"; FORCE_RESTORE=0
   FAKE_EXISTS=1 place_radius_clients
   ! grep -q "cp " "$TMP/docker.log" 2>/dev/null
-  assert_not_contains "$(cat "$TMP/docker.log")" "clients-golden.conf:"
+  assert_not_contains "$(cat "$TMP/docker.log")" "clients-allinone.conf:"
 }
 test_clients_overwritten_with_force() {
   _load_stack; _good_clients; DRY_RUN=0; RADIUS_CLIENTS_FILE="$TMP/clients.conf"; FORCE_RESTORE=1
@@ -70,7 +70,7 @@ test_clients_placed_when_absent() {
   _load_stack; _good_clients; DRY_RUN=0; RADIUS_CLIENTS_FILE="$TMP/clients.conf"
   FAKE_EXISTS=0 place_radius_clients
   assert_contains "$(cat "$TMP/docker.log")" "volume create airlink3-golden-local_radius_shared"
-  assert_contains "$(cat "$TMP/docker.log")" "clients-golden.conf"
+  assert_contains "$(cat "$TMP/docker.log")" "clients-allinone.conf"
 }
 test_vpn_missing_warns_not_fails() {
   _load_stack; DRY_RUN=0; VPN_FILE=""

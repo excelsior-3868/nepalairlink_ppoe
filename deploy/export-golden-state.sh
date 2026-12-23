@@ -4,7 +4,7 @@
 #
 # Writes OUT_DIR/golden-state-<timestamp>/ with:
 #   airlink_golden.sql.gz   consistent dump of the Golden database
-#   clients-golden.conf     the NAS/router list (lives in the RADIUS volume, not the DB)
+#   clients-allinone.conf     the NAS/router list (lives in the RADIUS volume, not the DB)
 #   freeradius-etc.tar.gz   the effective /etc/freeradius, to diff against the Local server
 #   MANIFEST.txt            sha256 of each file
 # Deliberately NOT included: .env and the .ovpn (you carry those yourself).
@@ -16,7 +16,7 @@ set -euo pipefail
 OUT_DIR="${1:-./golden-export}"
 DB_CONTAINER="${DB_CONTAINER:-airlink-mariadb-golden}"
 RADIUS_CONTAINER="${RADIUS_CONTAINER:-airlink-prod-freeradius}"
-RADIUS_CLIENTS_PATH="${RADIUS_CLIENTS_PATH:-/var/lib/airlink-radius/clients-golden.conf}"
+RADIUS_CLIENTS_PATH="${RADIUS_CLIENTS_PATH:-/var/lib/airlink-radius/clients-allinone.conf}"
 
 log() { echo "[$(date '+%F %T')] $*" >&2; }
 umask 077
@@ -34,12 +34,12 @@ gzip -t "$bundle/airlink_golden.sql.gz"
 [ "$(stat -c %s "$bundle/airlink_golden.sql.gz")" -gt 1024 ] || { log "dump suspiciously small"; exit 1; }
 
 log "copying NAS clients from $RADIUS_CONTAINER"
-docker cp "$RADIUS_CONTAINER:$RADIUS_CLIENTS_PATH" "$bundle/clients-golden.conf"
+docker cp "$RADIUS_CONTAINER:$RADIUS_CLIENTS_PATH" "$bundle/clients-allinone.conf"
 
 log "archiving effective FreeRADIUS config"
 docker exec "$RADIUS_CONTAINER" tar czf - -C /etc freeradius > "$bundle/freeradius-etc.tar.gz"
 
-(cd "$bundle" && sha256sum airlink_golden.sql.gz clients-golden.conf freeradius-etc.tar.gz > MANIFEST.txt)
+(cd "$bundle" && sha256sum airlink_golden.sql.gz clients-allinone.conf freeradius-etc.tar.gz > MANIFEST.txt)
 trap - EXIT
 log "bundle ready: $bundle"
 
@@ -51,6 +51,6 @@ Next, copy it to the Local server:
 Then, on the Local server, from the cloned repo:
   sudo deploy/install.sh --secrets /root/golden-secrets.env \\
     --db-dump /root/export/$(basename "$bundle")/airlink_golden.sql.gz \\
-    --radius-clients /root/export/$(basename "$bundle")/clients-golden.conf \\
+    --radius-clients /root/export/$(basename "$bundle")/clients-allinone.conf \\
     --vpn-file /root/olt.ovpn
 MSG

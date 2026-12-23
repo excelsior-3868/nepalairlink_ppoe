@@ -24,7 +24,7 @@ Usage: deploy/install.sh [options]
   --db-from-drive           restore newest dump from Google Drive (rclone)
   --force-restore           restore even if the database already has data
   --vpn-file FILE           OpenVPN profile for NMS -> vpn/olt.ovpn
-  --radius-clients FILE     clients-golden.conf exported from the live server
+  --radius-clients FILE     clients-allinone.conf exported from the live server
   --rclone-conf FILE        rclone.conf for Drive backups
   --rclone-remote NAME      rclone remote for backups / --db-from-drive (default gdrive)
   --enable-jobs             also start queue + scheduler and the NMS OpenVPN tunnel

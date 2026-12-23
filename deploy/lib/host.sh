@@ -60,7 +60,7 @@ write_env() {
 
   if [ -z "${final[RADIUS_DOCKER_NETWORKS_SECRET]:-}" ]; then
     if [ -t 0 ]; then
-      read -r -s -p "RADIUS_DOCKER_NETWORKS_SECRET (golden_docker client secret): " v; echo >&2
+      read -r -s -p "RADIUS_DOCKER_NETWORKS_SECRET (allinone_docker client secret): " v; echo >&2
       final[RADIUS_DOCKER_NETWORKS_SECRET]="$v"
     fi
     [ -n "${final[RADIUS_DOCKER_NETWORKS_SECRET]:-}" ] || die "missing RADIUS_DOCKER_NETWORKS_SECRET: put it in the --secrets file"
@@ -72,7 +72,7 @@ write_env() {
   final[DB_DATABASE]="${final[DB_DATABASE]:-airlink_golden}"
   final[DB_USERNAME]="${final[DB_USERNAME]:-airlink}"
   final[LEGACY_DB_DATABASE]="${final[LEGACY_DB_DATABASE]:-airlink_golden_legacy}"
-  final[DB_PASSWORD]="airlink_pass"   # hardcoded in the FreeRADIUS sql_golden module
+  final[DB_PASSWORD]="airlink_pass"   # hardcoded in the FreeRADIUS sql_allinone module
   final[GOLDEN_WEB_PORT]="${final[GOLDEN_WEB_PORT]:-80}"
   if [ "$ENABLE_JOBS" = 1 ]; then final[NMS_VPN_CONFIG]="/vpn/olt.ovpn"; else final[NMS_VPN_CONFIG]=""; fi
 

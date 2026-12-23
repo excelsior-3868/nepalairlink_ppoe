@@ -10,7 +10,7 @@ It does not touch GitHub: clone the repo yourself first. Replication / active-st
 sudo deploy/export-golden-state.sh /root/export
 ```
 
-This writes a bundle with the DB dump, `clients-golden.conf` (the NAS/router list — it lives in a Docker
+This writes a bundle with the DB dump, `clients-allinone.conf` (the NAS/router list — it lives in a Docker
 volume, not in the database), the effective FreeRADIUS config for comparison, and a checksum manifest.
 Copy it to the Local server (the script prints the `scp` command).
 
@@ -28,7 +28,7 @@ Copy it to the Local server (the script prints the `scp` command).
 # preview, changes nothing
 sudo deploy/install.sh --dry-run --secrets /root/golden-secrets.env \
   --db-dump /root/export/golden-state-*/airlink_golden.sql.gz \
-  --radius-clients /root/export/golden-state-*/clients-golden.conf \
+  --radius-clients /root/export/golden-state-*/clients-allinone.conf \
   --vpn-file /root/olt.ovpn --rclone-conf /root/rclone.conf
 
 # for real: same command without --dry-run
@@ -57,7 +57,7 @@ cron entries commented out. At cutover re-run with `--enable-jobs` (same other f
 | Area | What |
 | --- | --- |
 | Packages | Docker CE + compose plugin, git, ufw, fail2ban, rclone, python3 (pymysql, cryptography), cron; timezone Asia/Kathmandu |
-| RADIUS | Own FreeRADIUS container built from `docker/freeradius` (policy, SQL modules, patched queries, `reject_delay = 0`, counters, dictionary); NAS list from `--radius-clients` with the `golden_docker` secret synced to `.env`; every client must carry `virtual_server = golden` |
+| RADIUS | Own FreeRADIUS container built from `docker/freeradius` (policy, SQL modules, patched queries, `reject_delay = 0`, counters, dictionary); NAS list from `--radius-clients` with the `allinone_docker` secret synced to `.env`; every client must carry `virtual_server = allinone` |
 | Database | MariaDB 11 (fixed 172.21.0.2 on a pinned 172.21.0.0/16 network, which the CPE/optical cron scripts rely on), restored before the app first boots; schema brought up to date by `artisan migrate` |
 | Firewall | ufw: SSH (port 22 plus every port sshd listens on and the current session's port, rate-limited), 80, 443, 1812/udp, 1813/udp; fail2ban sshd. 3306 never opened |
 | Schedule | `/etc/cron.d/airlink-golden`: 23:00 DB backup (always); CPE correlate every 5 min and optical sync hourly (`--enable-jobs` only) |

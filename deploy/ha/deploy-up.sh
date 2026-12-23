@@ -3,7 +3,7 @@
 # copy (/opt/golden-ha/deploy/ha/deploy-up.sh), AFTER the new images are pulled (Local) or built (VPS).
 #   deploy-up.sh [--jobs] [--expect-dir DIR] [--dry-run]
 # Used on Local after `IMAGE_VERSION` is changed in .env (runbook 1.12), by deploy/ci/deploy.sh, and by the VPS deploy.
-#   1. golden-mariadb up alone (--no-deps --no-build) and wait until healthy (DEPLOY_DB_WAIT s, 300):
+#   1. allinone-mariadb up alone (--no-deps --no-build) and wait until healthy (DEPLOY_DB_WAIT s, 300):
 #      the HA MariaDB config boots read_only=ON, only the role guard opens it.
 #   2. role marker primary: role-guard.sh once (read_only=OFF, guarded services up from the new images),
 #      then, only when SELECT @@read_only = 0 (else exit 1), `up -d --no-build --remove-orphans` for the
@@ -46,7 +46,7 @@ role="$(ha_role_get)"
 act() { if [ "$DRY" = 1 ]; then echo "+ $*"; else "$@"; fi; }
 GUARD="${HA_GUARD_CMD:-$HA_HERE/role-guard.sh}"
 
-act ha_compose up -d --no-deps --no-build golden-mariadb || { ha_log "deploy-up: golden-mariadb did not start"; exit 1; }
+act ha_compose up -d --no-deps --no-build allinone-mariadb || { ha_log "deploy-up: allinone-mariadb did not start"; exit 1; }
 if [ "$DRY" != 1 ]; then
   end=$((SECONDS + ${DEPLOY_DB_WAIT:-300}))
   until [ "$(docker inspect -f '{{.State.Health.Status}}' "$DB_CONTAINER" 2>/dev/null)" = healthy ]; do
@@ -86,7 +86,7 @@ if [ "$role" = primary ]; then
   exit 0
 fi
 
-ha_log "deploy-up: role '$role' (not primary): only golden-mariadb started"
+ha_log "deploy-up: role '$role' (not primary): only allinone-mariadb started"
 if systemctl is-enabled --quiet golden-role-guard.timer 2>/dev/null; then
   act "$GUARD" || ha_log "WARN: deploy-up: role guard run failed (its timer retries)"
 else
