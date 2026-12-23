@@ -138,6 +138,13 @@ class RadiusController extends Controller
                 'seller.name as seller_name'
             );
 
+        // radacct is shared with other tenants on the same FreeRADIUS, so only
+        // count sessions whose username is a customer or voucher of THIS tenant.
+        // Otherwise the badge/list also shows (and counts) other tenants' users.
+        $query->where(function ($q) {
+            $q->whereNotNull('pc.id')->orWhereNotNull('vouchers.id');
+        });
+
         if ($user) {
             if ($user->role === 'reseller') {
                 // A reseller can only see online users for vouchers and PPPoE sold directly by reseller.
