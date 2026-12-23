@@ -248,3 +248,13 @@ keep running old code.
   file needs the same generator treatment and a per-tenant `eap` instance.
 - **Secrets are still the `testing123` placeholder**, inherited from Mera's
   seed. Rotate per device before either tenant carries live traffic.
+
+## Names come from settings, not code
+
+Tenant names are not baked into the FreeRADIUS image any more. At container start
+`docker/freeradius/render-tenants.sh` renders, for each tenant, its SQL module (`sql_<tenant>`), its virtual
+server and (only if missing) its clients file from `docker/freeradius/templates/`. The settings
+(`TENANT_DB_HOST`, `RADIUS_VIRTUAL_SERVER`, `RADIUS_CLIENTS_CONF_NAME`, ...) are listed per server in
+`deploy/env-examples/README.md`. A missing required setting stops the container with an error naming it, and one
+tenant's database being down never stops FreeRADIUS from starting (every SQL pool starts with `start = 0`).
+Test: `docker/freeradius/tests/test-tenants.sh` (isolated, test data only).

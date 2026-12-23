@@ -1,0 +1,71 @@
+# airlink-generated — rendered at container start by render-tenants.sh from
+# templates/sql_tenant.tmpl. Do not edit: edit the template or the env settings.
+#
+# Airlink v3.0 — FreeRADIUS SQL module for tenant "@TENANT@".
+#
+# An extra SQL instance on the SHARED FreeRADIUS server, identical in shape to
+# `sql` but pointed at this tenant's own MariaDB and schema, so tenants never
+# share a row. Which instance a request uses is decided by the NAS it came
+# from: client{} stanzas in @CLIENTS_FILE@ carry
+#   virtual_server = @TENANT@
+# which routes them into the `@TENANT@` virtual server (generated from
+# sites-enabled/default by gen-tenant-site.sh), and that server calls THIS
+# instance instead of `sql`.
+#
+# Keep the option set in sync with mods-enabled/sql — the generator only
+# rewrites instance *names*, it does not reconcile settings.
+sql @SQL_MODULE@ {
+	dialect = "mysql"
+	driver = "rlm_sql_mysql"
+
+	mysql {
+		warnings = auto
+	}
+
+	# This tenant's own MariaDB, reachable on the shared link network
+	# under the alias given by this tenant's DB_HOST setting.
+	server = "@DB_HOST@"
+	port = 3306
+	login = "@DB_USER@"
+	password = "@DB_PASS@"
+	radius_db = "@DB_NAME@"
+
+	acct_table1 = "radacct"
+	acct_table2 = "radacct"
+	postauth_table = "radpostauth"
+	authcheck_table = "radcheck"
+	groupcheck_table = "radgroupcheck"
+	authreply_table = "radreply"
+	groupreply_table = "radgroupreply"
+	usergroup_table = "radusergroup"
+	delete_stale_sessions = yes
+
+	pool {
+		# start = 0 (Mera's instance uses 1) is deliberate and important:
+		# this is a SHARED server. If this tenant's MariaDB is down or still
+		# booting, opening a connection at instantiate time would abort
+		# FreeRADIUS startup and take every other tenant's authentication down with
+		# it. With start = 0 no connection is attempted until a tenant
+		# NAS actually sends a request; Mera is unaffected either way.
+		start = 0
+		min = 0
+		# max = 5 was too small: interim-accounting updates from ~200
+		# tenant sessions arrive in a synchronized burst every 5 min and
+		# saturate the pool ("already at max"). MariaDB allows 151.
+		max = 20
+		spare = 1
+		uses = 0
+		retry_delay = 30
+		lifetime = 0
+		idle_timeout = 60
+	}
+
+	# Same rationale as the Mera instance: NAS clients live in clients.conf
+	# (written by the tenant app's ClientsConfService), not the `nas` table.
+	read_clients = no
+	client_table = "nas"
+
+	group_attribute = "SQL-Group"
+
+	$INCLUDE ${modconfdir}/sql/main/${dialect}/queries.conf
+}

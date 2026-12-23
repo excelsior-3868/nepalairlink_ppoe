@@ -47,11 +47,11 @@ def check_and_nsenter():
         print(f"[!] Warning: Unable to enter container netns: {e}")
 
 def get_db():
-    candidates = [
-        (os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306),
-        ("allinone-mariadb", 3306),
-        ("127.0.0.1", 3310),
-    ]
+    candidates = [(os.getenv("GOLDEN_DB_HOST", "172.21.0.2"), 3306)]
+    tenant_host = os.getenv("TENANT_DB_HOST")  # this server's DB hostname, from .env (no guessed name)
+    if tenant_host:
+        candidates.append((tenant_host, 3306))
+    candidates.append(("127.0.0.1", 3310))
     for host, port in candidates:
         try:
             conn = pymysql.connect(

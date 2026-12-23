@@ -6,6 +6,14 @@ DB_ROOT_PASSWORD=r
 DB_PASSWORD=airlink_pass
 NMS_SECRET_KEY=n
 RADIUS_DOCKER_NETWORKS_SECRET=testing123
+TENANT_DB_HOST=allinone-mariadb
+RADIUS_VIRTUAL_SERVER=allinone
+RADIUS_CLIENTS_CONF_NAME=clients-allinone.conf
+TENANT_DB_NAME=airlink_golden
+TENANT_DB_USER=airlink
+TENANT_DB_PASS=airlink_pass
+RADIUS_SHARED_VOLUME=allinonehost_radius_shared
+RADIUS_LOGS_VOLUME=allinonehost_radius_logs
 E
 }
 _cfg() { _dummy_env; docker compose -f "$COMPOSE" --project-directory "$REPO_ROOT" --env-file "$TMP/.env" "$@"; }

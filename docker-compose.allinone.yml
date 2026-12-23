@@ -7,10 +7,10 @@ name: airlink3-allinone
 # airlink-prod-freeradius, host ports 1812/1813). That server decides
 # which database to use per request, from the NAS the request arrived from:
 #
-#   Allinone NAS ──▶ client{} in clients-allinone.conf
-#                     (carries `virtual_server = allinone`)
-#                     ──▶ `allinone` virtual server
-#                     ──▶ `sql_allinone` module
+#   NAS ──▶ client{} in $RADIUS_CLIENTS_CONF_NAME
+#                     (carries `virtual_server = $RADIUS_VIRTUAL_SERVER`)
+#                     ──▶ that virtual server
+#                     ──▶ its `sql_<tenant>` module (rendered by render-tenants.sh)
 #                     ──▶ this stack's airlink_golden schema
 #
 #   Mera NAS ───────▶ client{} in clients.conf (no virtual_server)
@@ -55,8 +55,12 @@ services:
       - ./docker/mariadb/initdb.golden:/docker-entrypoint-initdb.d:ro
     networks:
       - default
-      # Reachable by the shared FreeRADIUS as host `allinone-mariadb`,
-      # which is exactly what mods-enabled/sql_allinone connects to.
+      # Reachable by the shared FreeRADIUS as host TENANT_DB_HOST. Here that is
+      # the compose service key `allinone-mariadb` (its automatic network
+      # alias), so no explicit alias is declared: adding one would change this
+      # service's config hash and make `docker compose up` recreate the
+      # running database container. TENANT_DB_HOST must equal the service key
+      # on this stack.
       - golden_link
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
@@ -73,12 +77,12 @@ services:
     restart: unless-stopped
     environment:
       DB_CONNECTION: mysql
-      DB_HOST: allinone-mariadb
+      DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. allinone-mariadb)}"
       DB_PORT: 3306
       DB_DATABASE: airlink_golden
       DB_USERNAME: airlink
       DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      LEGACY_DB_HOST: allinone-mariadb
+      LEGACY_DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. allinone-mariadb)}"
       LEGACY_DB_PORT: 3306
       LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_golden_legacy}
       LEGACY_DB_USERNAME: airlink
@@ -113,11 +117,11 @@ services:
       # This tenant writes its OWN clients file. Both files are $INCLUDEd by
       # the shared server; keeping them separate means the two apps never
       # write the same file and their block names cannot collide.
-      RADIUS_CLIENTS_CONF_PATH: /var/lib/airlink-radius/clients-allinone.conf
+      RADIUS_CLIENTS_CONF_PATH: "/var/lib/airlink-radius/${RADIUS_CLIENTS_CONF_NAME:?set RADIUS_CLIENTS_CONF_NAME (e.g. clients-allinone.conf)}"
       RADIUS_RESTART_TRIGGER_PATH: /var/lib/airlink-radius/.restart-trigger
       # Stamped into every client{} block this app writes — the line that
       # actually routes this tenant's NAS traffic to this tenant's database.
-      RADIUS_VIRTUAL_SERVER: allinone
+      RADIUS_VIRTUAL_SERVER: "${RADIUS_VIRTUAL_SERVER:?set RADIUS_VIRTUAL_SERVER (tenant virtual server, e.g. allinone)}"
       # Namespaces this tenant's client block names (both tenants number
       # their devices from id 1).
       RADIUS_CLIENT_PREFIX: gol_
@@ -152,7 +156,7 @@ services:
     restart: unless-stopped
     environment:
       HTTP_ADDR: ":8080"
-      DATABASE_URL: "${DB_USERNAME:-airlink}:${DB_PASSWORD:-airlink_pass}@tcp(allinone-mariadb:3306)/${DB_DATABASE:-airlink_golden}?parseTime=true"
+      DATABASE_URL: "${DB_USERNAME:-airlink}:${DB_PASSWORD:-airlink_pass}@tcp(${TENANT_DB_HOST:?set TENANT_DB_HOST}:3306)/${DB_DATABASE:-airlink_golden}?parseTime=true"
       JWT_SECRET: "${APP_KEY:?APP_KEY must be set (NMS signs tokens with it)}"
       NMS_SECRET_KEY: "${NMS_SECRET_KEY:-}"
       POLLER_ID: "central"
@@ -200,12 +204,12 @@ services:
     restart: unless-stopped
     environment:
       DB_CONNECTION: mysql
-      DB_HOST: allinone-mariadb
+      DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. allinone-mariadb)}"
       DB_PORT: 3306
       DB_DATABASE: airlink_golden
       DB_USERNAME: airlink
       DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      LEGACY_DB_HOST: allinone-mariadb
+      LEGACY_DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. allinone-mariadb)}"
       LEGACY_DB_PORT: 3306
       LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_golden_legacy}
       LEGACY_DB_USERNAME: airlink
@@ -229,12 +233,12 @@ services:
     restart: unless-stopped
     environment:
       DB_CONNECTION: mysql
-      DB_HOST: allinone-mariadb
+      DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. allinone-mariadb)}"
       DB_PORT: 3306
       DB_DATABASE: airlink_golden
       DB_USERNAME: airlink
       DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      LEGACY_DB_HOST: allinone-mariadb
+      LEGACY_DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. allinone-mariadb)}"
       LEGACY_DB_PORT: 3306
       LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_golden_legacy}
       LEGACY_DB_USERNAME: airlink
@@ -282,8 +286,8 @@ volumes:
   # needs them to write its clients file / restart trigger, and to read the
   # server log for the RADIUS Log tab.
   radius_shared:
-    name: allinonehost_radius_shared
+    name: ${RADIUS_SHARED_VOLUME:?set RADIUS_SHARED_VOLUME (existing shared RADIUS volume name)}
     external: true
   radius_logs:
-    name: allinonehost_radius_logs
+    name: ${RADIUS_LOGS_VOLUME:?set RADIUS_LOGS_VOLUME (existing RADIUS logs volume name)}
     external: true

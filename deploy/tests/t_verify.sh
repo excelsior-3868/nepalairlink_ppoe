@@ -1,6 +1,6 @@
 _load_verify() {
   source "$REPO_ROOT/deploy/lib/common.sh"; source "$REPO_ROOT/deploy/lib/stack.sh"; source "$REPO_ROOT/deploy/lib/verify.sh"
-  INSTALL_DIR="$TMP/repo"; mkdir -p "$INSTALL_DIR" "$TMP/bin"; echo "GOLDEN_WEB_PORT=8080" > "$INSTALL_DIR/.env"
+  INSTALL_DIR="$TMP/repo"; mkdir -p "$INSTALL_DIR" "$TMP/bin"; printf "GOLDEN_WEB_PORT=8080\nRADIUS_VIRTUAL_SERVER=allinone\nRADIUS_CLIENTS_CONF_NAME=clients-allinone.conf\n" > "$INSTALL_DIR/.env"
   DRY_RUN=0; ENABLE_JOBS=0
   cat > "$TMP/bin/docker" <<'D'
 #!/bin/sh
@@ -42,7 +42,7 @@ test_full_dry_run_order() {
   # A real .env may already exist at the repo root (the live checkout has one): the
   # dry-run must neither create nor modify it.
   before="$(stat -c '%Y %s' "$REPO_ROOT/.env" 2>/dev/null || echo none)"
-  printf 'RADIUS_DOCKER_NETWORKS_SECRET=s\n' > "$TMP/s.env"
+  printf 'RADIUS_DOCKER_NETWORKS_SECRET=s\nTENANT_DB_HOST=allinone-mariadb\nRADIUS_VIRTUAL_SERVER=allinone\nRADIUS_CLIENTS_CONF_NAME=clients-allinone.conf\n' > "$TMP/s.env"
   head -c 3000 /dev/urandom | base64 > "$TMP/d.sql"; echo 'CREATE TABLE t(a int);' >> "$TMP/d.sql"
   out="$(bash "$REPO_ROOT/deploy/install.sh" --dry-run --secrets "$TMP/s.env" --db-dump "$TMP/d.sql" --only show_context,preflight,install_packages,write_env,place_vpn,place_radius_clients,db_up,restore_db,stack_up,setup_firewall,install_cron,verify_stack 2>&1)"
   last=0

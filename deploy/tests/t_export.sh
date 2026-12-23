@@ -1,5 +1,5 @@
 _export_env() {
-  mkdir -p "$TMP/bin"; export PATH="$TMP/bin:$PATH"
+  mkdir -p "$TMP/bin"; export PATH="$TMP/bin:$PATH"; export RADIUS_CLIENTS_CONF_NAME=clients-allinone.conf
   cat > "$TMP/bin/docker" <<'D'
 #!/bin/sh
 echo "$*" | tr '\n' ' ' >> "$TMP/docker.log"; echo >> "$TMP/docker.log"
@@ -40,4 +40,16 @@ test_export_does_not_mutate_live_server() {
     case "$sub" in exec|cp) ;; *) echo "mutating/unknown docker subcommand: $sub $rest"; return 1;; esac
   done < "$TMP/docker.log"
   assert_not_contains "$(cat "$TMP/docker.log")" " rm "; assert_not_contains "$(cat "$TMP/docker.log")" restart
+}
+
+test_export_uses_the_configured_clients_file_name() {
+  _export_env; export RADIUS_CLIENTS_CONF_NAME=clients-golden.conf
+  bash "$REPO_ROOT/deploy/export-golden-state.sh" "$TMP/exp" >/dev/null 2>&1
+  b="$(find "$TMP/exp" -maxdepth 1 -mindepth 1 -type d | head -1)"
+  assert_file "$b/clients-golden.conf"; [ ! -e "$b/clients-allinone.conf" ]
+}
+test_export_refuses_without_the_clients_file_name() {
+  _export_env; unset RADIUS_CLIENTS_CONF_NAME
+  out="$(bash "$REPO_ROOT/deploy/export-golden-state.sh" "$TMP/exp" 2>&1)" && return 1
+  assert_contains "$out" RADIUS_CLIENTS_CONF_NAME
 }

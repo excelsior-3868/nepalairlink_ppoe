@@ -41,7 +41,7 @@ type Config struct {
 func Load() (*Config, error) {
 	c := &Config{
 		HTTPAddr:        env("HTTP_ADDR", ":8080"),
-		DatabaseURL:     env("DATABASE_URL", "airlink:airlink_pass@tcp(allinone-mariadb:3306)/airlink_golden?parseTime=true"),
+		DatabaseURL:     os.Getenv("DATABASE_URL"),
 		PollerID:        env("POLLER_ID", "central"),
 		PollInterval:    envDur("POLL_INTERVAL", 60*time.Second),
 		PollWorkers:     envInt("POLL_WORKERS", 32),
@@ -55,6 +55,9 @@ func Load() (*Config, error) {
 		VPNPass:         os.Getenv("OPENVPN_PASS"),
 		VPNKeyPass:      os.Getenv("OPENVPN_KEY_PASS"),
 		VPNRoutes:       splitList(os.Getenv("OPENVPN_ROUTES")),
+	}
+	if c.DatabaseURL == "" {
+		return nil, errors.New("DATABASE_URL is required (the compose file builds it from TENANT_DB_HOST in .env)")
 	}
 	secret := os.Getenv("JWT_SECRET")
 	if len(secret) < 16 {

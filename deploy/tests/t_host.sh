@@ -1,5 +1,5 @@
 _load_host() { source "$REPO_ROOT/deploy/lib/common.sh"; source "$REPO_ROOT/deploy/lib/host.sh"; INSTALL_DIR="$TMP/repo"; mkdir -p "$INSTALL_DIR"; }
-_secrets() { printf '%s\n' "$@" > "$TMP/secrets.env"; SECRETS_FILE="$TMP/secrets.env"; }
+_secrets() { printf '%s\n' TENANT_DB_HOST=allinone-mariadb RADIUS_VIRTUAL_SERVER=allinone RADIUS_CLIENTS_CONF_NAME=clients-allinone.conf "$@" > "$TMP/secrets.env"; SECRETS_FILE="$TMP/secrets.env"; }
 _getenv() { grep -E "^$1=" "$INSTALL_DIR/.env" | head -1 | cut -d= -f2-; }
 
 test_env_generates_app_key_once() {
@@ -90,4 +90,22 @@ test_env_rejects_placeholders() {
 }
 test_secrets_template_has_no_inline_comments() {
   ! grep -E '^[A-Z_]+=.*[[:space:]]#' "$REPO_ROOT/deploy/secrets.example.env"
+}
+
+test_env_requires_tenant_settings_and_names_the_missing_one() {
+  _load_host; DRY_RUN=0
+  for k in TENANT_DB_HOST RADIUS_VIRTUAL_SERVER RADIUS_CLIENTS_CONF_NAME; do
+    printf '%s\n' TENANT_DB_HOST=h RADIUS_VIRTUAL_SERVER=v RADIUS_CLIENTS_CONF_NAME=c.conf RADIUS_DOCKER_NETWORKS_SECRET=s | grep -v "^$k=" > "$TMP/secrets.env"; SECRETS_FILE="$TMP/secrets.env"
+    out="$( (write_env) 2>&1 )" && { echo "write_env succeeded without $k"; return 1; }
+    assert_contains "$out" "$k" || return 1
+  done
+}
+test_env_writes_tenant_settings_for_the_radius_container() {
+  _load_host; DRY_RUN=0
+  printf '%s\n' TENANT_DB_HOST=golden-mariadb RADIUS_VIRTUAL_SERVER=golden RADIUS_CLIENTS_CONF_NAME=clients-golden.conf RADIUS_DOCKER_NETWORKS_SECRET=dsec > "$TMP/secrets.env"; SECRETS_FILE="$TMP/secrets.env"
+  write_env
+  assert_eq "$(_getenv TENANT_DB_HOST)" golden-mariadb; assert_eq "$(_getenv RADIUS_VIRTUAL_SERVER)" golden
+  assert_eq "$(_getenv RADIUS_CLIENTS_CONF_NAME)" clients-golden.conf
+  assert_eq "$(_getenv TENANT_DB_NAME)" airlink_golden; assert_eq "$(_getenv TENANT_DB_USER)" airlink
+  assert_eq "$(_getenv TENANT_DB_PASS)" airlink_pass; assert_eq "$(_getenv TENANT_DOCKER_SECRET)" dsec
 }

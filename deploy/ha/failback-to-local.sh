@@ -3,14 +3,14 @@
 # request (the agent does the preflight), or by hand.
 # Usage: failback-to-local.sh [--dry-run]
 #   1 maintenance page on; queue, scheduler, nms, golden-jobs stopped
-#   2 RADIUS buffered (golden_buffered alive), replay paused (sql_allinone_primary dead)
+#   2 RADIUS buffered (golden_buffered alive), replay paused (sql_<tenant>_primary dead)
 #   3 VPS read_only=ON, checked: from here the VPS is never writable unless the switch is undone
 #   4 wait for Local: both threads Yes, lag 0, Local gtid_slave_pos = VPS gtid_binlog_pos
 #     (every HA_POLL=5 s, up to HA_LAG_TIMEOUT=300 s)
 #   5 Local peer request become_primary (HA_PEER_WAIT=60 s for its result); the VPS replicates from
 #     Local; MikroTik DNS back to Local; MikroTik radius Local first LAST (an error counts as done when
 #     the MikroTik then lists Local first)
-#   6 marker secondary, buffered accounting replays into Local (sql_allinone_primary alive), guard lock
+#   6 marker secondary, buffered accounting replays into Local (sql_<tenant>_primary alive), guard lock
 #     released and the guard run (stops the VPS stack), maintenance flag removed
 #   7 best-effort check that Local reports node_state.role=primary (HA_CHECK_TIMEOUT=120 s); recorded only
 # The role-guard lock is held from the start until step 6 (or the end of an undo), lock "switch" for the whole run,
@@ -36,6 +36,7 @@ for a in "$@"; do
   esac
 done
 ha_load_env "${HA_ENV:-/etc/golden-ha/ha.env}" || exit 1
+PRIMARY_MOD="$(ha_primary_module)" || exit 1
 
 JOBS="queue scheduler nms golden-jobs"
 DNS_NAME=golden-disabled.nepalairlink.com
@@ -79,8 +80,8 @@ finish() {
     ha_role_set secondary || rm -f "$HA_DIR/role" \
       || sw_alert crit "fail-back: cannot write the VPS role marker: stop the role guard on the VPS by hand"
   fi
-  sw_act ha_radmin "set module status sql_allinone_primary alive" >/dev/null \
-    || sw_alert crit "fail-back: radmin 'set module status sql_allinone_primary alive' failed: buffered accounting stays on the VPS until it is run by hand"
+  sw_act ha_radmin "set module status ${PRIMARY_MOD} alive" >/dev/null \
+    || sw_alert crit "fail-back: radmin 'set module status ${PRIMARY_MOD} alive' failed: buffered accounting stays on the VPS until it is run by hand"
   ha_unlock role-guard
   if [ "$SW_DRY" = 1 ]; then ha_log "DRY: $GUARD"; else "$GUARD" || ha_log "WARN: role guard failed; the next run retries"; fi
   sw_act rm -f "$HA_DIR/maintenance"
@@ -161,7 +162,7 @@ reopen() {
       || sw_alert crit "fail-back undo: SET GLOBAL read_only=OFF failed on the VPS; the role guard retries every minute"
   fi
   if [ "$D_BUF" = 1 ]; then
-    for cmd in "set module status golden_buffered fail" "set module status sql_allinone_primary dead"; do
+    for cmd in "set module status golden_buffered fail" "set module status ${PRIMARY_MOD} dead"; do
       sw_act ha_radmin "$cmd" >/dev/null || sw_alert crit "fail-back undo: radmin '$cmd' failed"
     done
   fi
@@ -210,7 +211,7 @@ D_JOBS=1; sw_act ha_compose --profile jobs stop $JOBS || fail 1 "could not stop 
 
 sw_status running 2 "RADIUS buffered on the VPS, replay paused"
 D_BUF=1
-for cmd in "set module status golden_buffered alive" "set module status sql_allinone_primary dead"; do
+for cmd in "set module status golden_buffered alive" "set module status ${PRIMARY_MOD} dead"; do
   sw_act ha_radmin "$cmd" >/dev/null || fail 2 "radmin '$cmd' failed"
 done
 
