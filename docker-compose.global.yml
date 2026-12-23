@@ -79,11 +79,6 @@ services:
       DB_DATABASE: airlink_global
       DB_USERNAME: airlink
       DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      LEGACY_DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. global-mariadb)}"
-      LEGACY_DB_PORT: 3306
-      LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_global_legacy}
-      LEGACY_DB_USERNAME: airlink
-      LEGACY_DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
       APP_KEY: ${APP_KEY}
       RECAPTCHA_SITE_KEY: ${RECAPTCHA_SITE_KEY:-}
       RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
@@ -206,11 +201,6 @@ services:
       DB_DATABASE: airlink_global
       DB_USERNAME: airlink
       DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      LEGACY_DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. global-mariadb)}"
-      LEGACY_DB_PORT: 3306
-      LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_global_legacy}
-      LEGACY_DB_USERNAME: airlink
-      LEGACY_DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
       APP_KEY: ${APP_KEY}
       RECAPTCHA_SITE_KEY: ${RECAPTCHA_SITE_KEY:-}
       RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
@@ -235,11 +225,6 @@ services:
       DB_DATABASE: airlink_global
       DB_USERNAME: airlink
       DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
-      LEGACY_DB_HOST: "${TENANT_DB_HOST:?set TENANT_DB_HOST (this tenant DB hostname, e.g. global-mariadb)}"
-      LEGACY_DB_PORT: 3306
-      LEGACY_DB_DATABASE: ${LEGACY_DB_DATABASE:-airlink_global_legacy}
-      LEGACY_DB_USERNAME: airlink
-      LEGACY_DB_PASSWORD: ${DB_PASSWORD:-airlink_pass}
       APP_KEY: ${APP_KEY}
       RECAPTCHA_SITE_KEY: ${RECAPTCHA_SITE_KEY:-}
       RECAPTCHA_SECRET_KEY: ${RECAPTCHA_SECRET_KEY:-}
